@@ -18,7 +18,15 @@ Open **Nipun Jr** from Start. Version 1.3.1 brings the character and chat onto t
 
 If the shortcut does nothing, save your work, restart Windows and try again. If necessary, download the Windows ZIP above, extract it and run **Install.cmd** to repair the same installation. Quit an existing copy first. Keep the folder `%LOCALAPPDATA%\PipCompanion` intact. The database and backups are there. If Junior still does not open, look in that folder for `startup.log` and `error.log`. Never publish your database or private log details.
 
-## Version 1.4
+## Version 1.5
+
+The Chat tab has three controls. You can update an installed copy in Settings without keeping an installer ZIP.
+
+- **Think** requests reasoning on compatible local models. Junior reads the controls advertised by Ollama and uses only the final answer. If no model is available, click Think to open Local AI settings. Try **Test response**. Qwen3 1.7B is an optional smaller thinking model. Model downloads require a click.
+- **My look** selects your saved outfit set. If no pack is installed, the button checks the standard Downloads folder for a valid Nipun-Jr-Looks ZIP, including numbered copies. Otherwise a picker opens. This repository contains no personal artwork.
+- **Talk** starts a Windows speech conversation. Wait for Listening, speak and pause. Junior reads the reply aloud and listens again. Say “stop listening”, press **End talk**, switch tabs or close the panel to end. Silence also ends the session. Say “yes” to confirm a spoken command that saves data or opens an app or website. Use **Mic** for dictation with manual review instead.
+
+## Companion controls
 
 Open **Settings → Check for updates → Update and restart**. In the chat header, **Pets** switches between Junior, Pip and an imported companion. Each character remembers its name. An old Pip default on Junior is corrected on startup.
 
@@ -48,7 +56,7 @@ Use **help** to see more commands. Alerts that come due while the computer is of
 
 Run [Ollama for Windows](https://ollama.com/download/windows), open **Settings** and choose **Refresh models**. Junior respects your saved selection. Select a lighter model if responses are slow. **Test response** sends a short sample prompt to the local service. No models download automatically.
 
-Chat sends your question, profile, selected notes, a summary of your list and recent conversation to local Ollama. AI replies are text only. Only the Mic button starts listening. Junior has no screen access or general computer control. Built-in commands can open a short list of apps and websites. Web searches open in your browser.
+Chat sends your question, profile, selected notes, a summary of your list and recent conversation to local Ollama. AI replies are text only. The Talk and Mic controls start listening. Junior has no screen access or general computer control. Built-in commands can open a short list of apps and websites. Web searches open in your browser.
 
 ## Updating and keeping your data
 

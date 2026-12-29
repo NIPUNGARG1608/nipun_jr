@@ -1,7 +1,9 @@
 """Nipun Jr. desktop companion. Run with Python 3.10+ and PySide6 Essentials."""
 import sys, os, time, random, math, subprocess, traceback, socket
 from pathlib import Path
-import sqlite3, zipfile, struct, io, base64
+import sqlite3, zipfile, struct, io, base64, re
+from PySide6.QtCore import QStandardPaths
+from core import REASONER
 from PySide6.QtCore import QRectF,QProcess,QAbstractNativeEventFilter
 from PySide6.QtGui import QPixmap,QIcon
 import updates
@@ -321,35 +323,115 @@ try {
 """
 
 class Voice:
+    """Speech runs in turn order. No microphone while speaking or waiting for Ollama."""
     def __init__(self,pet):
         self.pet=pet
         self.proc=None
         self.buttons=[]
         self.target=None
+        self.active=False
+        self.phase=''
+        self.pending=None
+        self.resume=QTimer(pet)
+        self.resume.setSingleShot(True)
+        self.resume.timeout.connect(self.next_turn)
     def button(self,target):
         b=button('Mic',lambda:self.listen(target),'','Dictate one message · review before sending')
         self.buttons.append(b)
         return b
     def show(self,text):
         for b in self.buttons: b.setText(text)
-    def stop(self):
+    def status(self,text):
+        self.phase=text
+        panel=self.pet.panel
+        panel.talk_button.setText('End talk' if self.active else 'Talk')
+        panel.talk_button.setChecked(self.active)
+        panel.update_status()
+    def release_audio(self):
         proc,self.proc=self.proc,None
         self.target=None
         self.show('Mic')
         if proc:
-            proc.kill()
-            proc.waitForFinished(1000)
+            if proc.state()!=QProcess.NotRunning:
+                proc.kill()
+                proc.waitForFinished(1000)
             proc.deleteLater()
+    def stop(self):
+        self.active=False
+        self.pending=None
+        self.resume.stop()
+        self.release_audio()
+        self.status('')
+    def toggle(self):
+        if self.active:
+            self.stop()
+            return
+        panel=self.pet.panel
+        if panel.worker:
+            panel.bubble('Wait for the current request to finish, then press Talk.')
+            return
+        self.stop()
+        self.active=True
+        if self.pet.db.get('talk_notice')!='seen':
+            panel.bubble('Speak when you see Listening. I’ll answer aloud and listen again. Say “stop listening” or press End talk. I’ll ask before saving anything or opening an app or website.')
+            self.pet.db.set('talk_notice','seen')
+        self.next_turn()
+    def next_turn(self):
+        panel=self.pet.panel
+        if not self.active: return
+        if not panel.isVisible() or panel.stack.currentIndex()!=0 or panel.worker:
+            self.stop()
+            return
+        self.target=panel.entry
+        self.status('Starting microphone…')
+        self.run(LISTEN)
     def listen(self,target):
-        if self.proc:
+        if self.active or self.proc:
             self.stop()
             return
         self.target=target
+        self.status('Starting microphone…')
         self.run(LISTEN)
     def speak(self,text):
         if not text.strip() or self.target is not None: return
-        self.stop()
+        self.release_audio()
+        self.status('Speaking…')
         self.run(SPEAK,text[:650])
+    def heard(self,text):
+        if not self.active: return
+        panel=self.pet.panel
+        intent=addressed(text,panel.db.get('pet')).strip(' .!?').casefold()
+        if intent in ('stop listening','stop talking','end talk','end conversation','goodbye'):
+            self.stop()
+            panel.bubble('Voice conversation ended.')
+            return
+        if self.pending:
+            command,self.pending=self.pending,None
+            if intent not in ('yes','confirm','yes please','go ahead','do it'):
+                panel.bubble('Cancelled. No action taken.')
+                self.speak('Cancelled.')
+                return
+            text=command
+        else:
+            try: _,action=panel.db.command(text,preview=True)
+            except sqlite3.Error:
+                self.stop()
+                panel.bubble('I couldn’t check that command. Nothing was changed.')
+                return
+            if action and action[0] in ('confirm','url','app'):
+                self.pending=text
+                prompt='I heard “'+text+'”. Say yes to confirm or no to cancel.'
+                panel.bubble(prompt)
+                self.speak(prompt)
+                return
+            if action and action[0]=='pick':
+                self.stop()
+                panel.submit(text)
+                return
+        self.status('Working…')
+        panel.submit(text,spoken=True)
+        if self.active and not panel.worker:
+            self.speak(panel.latest)
     def run(self,script,text=''):
         proc=self.proc=QProcess(self.pet)
         self.output=b''
@@ -357,7 +439,7 @@ class Voice:
         proc.readyReadStandardOutput.connect(lambda:self.read(proc))
         proc.finished.connect(lambda code,status:self.done(proc,code))
         proc.errorOccurred.connect(lambda error:self.done(proc,1) if error==QProcess.FailedToStart else None)
-        QTimer.singleShot(90000 if text else 25000,proc,lambda:self.done(proc,1) if self.proc is proc else None)
+        QTimer.singleShot(90000 if text else 30000,proc,lambda:self.done(proc,1) if self.proc is proc else None)
         if not WIN:
             self.done(proc,1)
             return
@@ -368,24 +450,39 @@ class Voice:
     def read(self,proc):
         if proc is not self.proc: return
         self.output+=bytes(proc.readAllStandardOutput())
-        if self.target is not None and b'READY' in self.output: self.show('Stop')
+        if self.target is not None and b'READY' in self.output:
+            self.show('Stop')
+            self.status('Listening…')
     def done(self,proc,code):
         if self.proc is not proc: return
         self.read(proc)
         target=self.target
         msg=self.output.decode('utf-8-sig','replace').partition('READY')[2].strip()
-        self.stop()
+        self.release_audio()
+        self.status('')
         if target is not None:
             if not code and msg:
+                if self.active:
+                    self.heard(msg)
+                    return
                 if isinstance(target,QLineEdit): target.insert(msg)
                 else: target.insertPlainText(msg)
                 target.setFocus()
             else:
-                QMessageBox.information(target.window(),'Voice input',
-                    'Check your microphone permissions and installed Windows speech language. You can also click in the text field and press Win + H for Windows online dictation.' if code else 'I didn’t hear a phrase. Tap Mic and speak after it says Stop.')
+                self.stop()
+                if not code:
+                    self.pet.panel.bubble('No speech detected. Microphone off.')
+                    return
+                reason=('Windows has no compatible speech recognizer installed.' if code==3 else
+                    'Check microphone permissions, the default microphone and your Windows speech language.')
+                QMessageBox.information(target.window(),'Voice input',reason+' You can also click in the text field and press Win + H for Windows online dictation.')
         elif code:
+            self.stop()
             self.pet.panel.read_aloud.setChecked(False)
             QMessageBox.information(self.pet,'Speech','Spoken replies are off. Check your Windows voice and speaker settings.')
+        elif self.active:
+            self.status('Resuming…')
+            self.resume.start(550)
 
 class Worker(QThread):
     progress=Signal(str)
@@ -534,6 +631,22 @@ class Panel(QWidget):
             b.setCheckable(True)
             nav.addWidget(b,1)
             self.tabs.append(b)
+        self.tools=QWidget()
+        tools=QHBoxLayout(self.tools)
+        tools.setContentsMargins(0,0,0,0)
+        tools.setSpacing(6)
+        self.think=QPushButton('Think')
+        self.think.setCheckable(True)
+        self.think.setToolTip('Ask a supported local model to reason before answering')
+        self.think.setChecked(False)
+        self.think.clicked.connect(self.change_thinking)
+        self.mylook=button('My look',self.pet.activate_look,'','Select the personal cartoon from Downloads')
+        self.talk_button=button('Talk',self.pet.voice.toggle,'','Start a spoken conversation. Hide the panel to stop.')
+        self.talk_button.setCheckable(True)
+        self.talk_button.setStyleSheet('QPushButton {background:#d6eee3;color:#245449} QPushButton:checked {background:#944053;color:white}')
+        for w in (self.think,self.mylook,self.talk_button): tools.addWidget(w,1)
+        v.addWidget(self.tools)
+        self.reason_status=''
         self.stop_job=button('Stop current AI request',lambda:self.worker.cancel() if self.worker else None)
         self.stop_job.hide()
         v.addWidget(self.stop_job)
@@ -546,6 +659,7 @@ class Panel(QWidget):
         self.notes,self.book=scroll()
         self.stack.addWidget(self.notes)
         sa,opt=scroll()
+        self.settings_scroll=sa
         self.stack.addWidget(sa)
         self.worker=None
         self.history=[]
@@ -615,15 +729,16 @@ class Panel(QWidget):
         self.appearance['hair'].setEnabled(self.pet.look[0]==0)
         self.appearance['beard'].setEnabled(self.pet.look[0]==0)
         self.outfit.setEnabled(self.pet.look[0]==2)
+        self.mylook.setText('My look ✓' if self.pet.look[0]==2 and not self.pet.mini else 'My look')
     def hideEvent(self,event):
-        if self.pet.voice.target is self.entry: self.pet.voice.stop()
+        if self.pet.voice.active or self.pet.voice.target is self.entry: self.pet.voice.stop()
         super().hideEvent(event)
     def welcome(self):
         self.bubble('Hey '+self.db.get('owner','friend')+'! I’m '+self.db.get('pet','Nipun Jr')+'. Drag me anywhere. Click me when you need a hand.')
         if self.db.items('task') or self.db.items('alarm'):
             self.bubble(self.db.brief())
             return
-        self.bubble('Try “remind me in 30 seconds to stretch”, or tap Remind me and choose a time.')
+        self.bubble('Tap Talk to speak or My look to use your cartoon. Try “remind me in 30 seconds to stretch”.')
         if not self.ai.isChecked(): self.bubble('My commands work offline. For free-form chat, enable local AI in Settings.')
     def bubble(self,s,mine=False):
         if not mine: self.latest=s
@@ -642,7 +757,8 @@ class Panel(QWidget):
         bar=self.chats.verticalScrollBar()
         QTimer.singleShot(40,bar,lambda:bar.setValue(bar.maximum()))
     def tab(self,i):
-        if i==3 and self.pet.voice.target is self.entry: self.pet.voice.stop()
+        if i!=0 and (self.pet.voice.active or self.pet.voice.target is self.entry): self.pet.voice.stop()
+        self.tools.setVisible(i==0)
         self.stack.setCurrentIndex(i)
         for j,b in enumerate(self.tabs): b.setChecked(i==j)
         self.quick.setVisible(i==0)
@@ -693,12 +809,13 @@ class Panel(QWidget):
                 v.addWidget(box)
     def update_status(self):
         self.tabs[1].setText('List'+(' · '+str(self.alarm_count) if getattr(self,'alarm_count',0) else ''))
-        if self.pet.blocked: value='Check Local AI in Settings'
+        if self.pet.voice.phase: value=self.pet.voice.phase
+        elif self.pet.blocked: value='Check Local AI in Settings'
         elif self.worker: value={'pull':'Downloading…','scan':'Checking Ollama…'}.get(self.worker.route,'Thinking…')
         elif self.pet.focus:
             left=max(0,math.ceil(self.pet.focus-time.time()))
             value='Focus   %02d:%02d'%divmod(left,60)
-        elif self.ai.isChecked() and self.selected: value='Local  ·  '+self.selected[:25]
+        elif self.ai.isChecked() and self.selected: value=(self.reason_status or 'Local')+'  ·  '+self.selected[:25]
         else: value='Offline commands'
         self.status.setText(self.status.fontMetrics().elidedText(value,Qt.ElideRight,176))
     def remove(self,idx):
@@ -749,7 +866,8 @@ class Panel(QWidget):
                 text='task '+text
         self.entry.clear()
         self.submit(text,i)
-    def submit(self,s,i=0):
+    def submit(self,s,i=0,spoken=False):
+        if not spoken and self.pet.voice.active: self.pet.voice.stop()
         if len(s)>4500:
             self.entry.setPlainText(s)
             QMessageBox.information(self,'Long message','Keep messages under 4,500 characters.')
@@ -783,13 +901,16 @@ class Panel(QWidget):
             except OSError: answer='I couldn’t open that here.'
         if answer is not None:
             self.bubble(answer)
-            if self.read_aloud.isChecked(): self.pet.voice.speak(answer)
+            if self.read_aloud.isChecked() and not spoken: self.pet.voice.speak(answer)
             if answer.startswith('Done.'): self.pet.pet_me()
         elif self.worker:
             self.bubble('I’m still busy. Please resend that once I’m done.')
         elif self.ai.isChecked() and self.selected:
             self.last_question=s
-            self.job('chat',chat_body(self.db,self.history,s,self.selected))
+            payload=chat_body(self.db,self.history,s,self.selected)
+            if spoken:
+                payload['messages'][0]['content']+=' This is a spoken conversation. Give a natural, short answer, usually under 80 words. Avoid tables or markdown.'
+            self.job('chat',payload,spoken=spoken)
         elif not self.models:
             self.bubble('Free chat needs a local model. Open Settings → Local AI. Reminders, tasks and notes work now.\n\n'+self.result.text())
         else:
@@ -889,7 +1010,7 @@ class Panel(QWidget):
         self.read_aloud=checkbox('Speak replies aloud',self.db.get('speak')=='1')
         self.read_aloud.toggled.connect(lambda on:self.option('speak',on))
         opt.addWidget(self.read_aloud)
-        opt.addWidget(label('Tap Mic, speak when it says Stop, then review and send. Uses Windows speech. Ctrl + Alt + J opens Quick chat. Ctrl + Alt + P hides or shows the pet.','fine',True))
+        opt.addWidget(label('Talk starts spoken conversation. Wait for Listening. Say “stop listening” or press End talk to finish. Mic only drafts a message. Spoken conversation uses local Windows speech and reads replies even when the checkbox is off.','fine',True))
         opt.addWidget(label('LOCAL AI','tag'))
         self.result=label('Checking Ollama…','fine',True)
         opt.addWidget(self.result)
@@ -908,6 +1029,8 @@ class Panel(QWidget):
         opt.addWidget(label('Chat shares your profile, recent chat, selected notes and list with local Ollama. The test uses a sample prompt only.','fine',True))
         self.download=button('Download Qwen 3.5 4B  ·  3.3 GB',lambda:self.job('pull',{'model':SMALL,'stream':True}))
         self.light=button('Download lighter Qwen 2.5 1.5B',lambda:self.job('pull',{'model':LIGHT,'stream':True}))
+        self.reasoner=button('Get Qwen3 1.7B · thinking · 1.4 GB',lambda:self.job('pull',{'model':REASONER,'stream':True}))
+        opt.addWidget(self.reasoner)
         opt.addWidget(self.light)
         opt.addWidget(self.download)
         opt.addWidget(button('Get Ollama for Windows ↗',lambda:web('https://ollama.com/download/windows'),'flat'))
@@ -943,10 +1066,28 @@ class Panel(QWidget):
         opt.addWidget(button('Save a backup…',self.backup))
         line(opt,button('Open data folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(BASE)))),button('Clear chat',self.reset_chat))
         opt.addWidget(button('Quit desktop pet',self.pet.quit,'flat'))
+    def change_thinking(self,on):
+        self.reason_status=''
+        if not self.ai.isChecked() or not self.selected:
+            self.think.setChecked(False)
+            self.tab(3)
+            self.settings_scroll.ensureWidgetVisible(self.try_model,0,145)
+            return
+        self.db.set('reasoning',int(on))
+        self.update_status()
+    def ai_progress(self,note):
+        if not self.worker or self.sender()!=self.worker: return
+        self.result.setText(note)
+        if note.startswith('Reasoning enabled'): self.reason_status='Think'
+        elif note.startswith('Standard chat') or note.startswith('Reasoning returned'):
+            if self.reason_status!='Standard' and self.worker.route=='chat':
+                self.bubble(note+'. Using standard chat for this reply.')
+            self.reason_status='Standard'
     def scan(self):
         self.job('scan',{})
     def set_models(self,models,error=''):
         self.models=models
+        self.reason_status=''
         self.selected=choose_model(models,self.db.get('chat_model'))
         self.picker.blockSignals(True)
         self.picker.clear()
@@ -955,6 +1096,7 @@ class Panel(QWidget):
         if not models: self.picker.addItem('No local model')
         else: self.picker.setCurrentIndex(self.picker.findData(self.selected))
         self.picker.blockSignals(False)
+        self.think.setChecked(bool(self.selected and self.ai.isChecked() and self.db.get('reasoning','1')=='1'))
         self.result.setText(error or (self.describe() if models else EMPTY))
         self.update_status()
     def describe(self):
@@ -966,12 +1108,13 @@ class Panel(QWidget):
         if name in self.models:
             self.pet.blocked=False
             self.selected=name
+            self.reason_status=''
             self.db.set('chat_model',name)
             self.result.setText(self.describe())
             self.update_status()
     def probe(self):
         if self.selected:
-            self.job('test',{'model':self.selected,'stream':False,'keep_alive':'2m',
+            self.job('test',{'model':self.selected,'reasoning':self.think.isChecked(),'stream':False,'keep_alive':'2m',
                      'options':{'num_ctx':4096,'num_predict':128},
                      'messages':[{'role':'user','content':'Reply with just the word Ready.'}]})
     def backup(self):
@@ -991,6 +1134,7 @@ class Panel(QWidget):
         self.welcome()
     def option(self,k,on):
         self.db.set(k,int(on))
+        if k=='ai': self.think.setChecked(bool(on and self.selected and self.db.get('reasoning','1')=='1'))
         if k=='roam': self.pet.roam=on
         if k=='speak' and not on: self.pet.voice.stop()
         if k=='still':
@@ -1012,18 +1156,20 @@ class Panel(QWidget):
         self.tab(0)
         self.bubble('Saved. It’s you and me, '+self.db.get('owner')+'.')
         self.pet.pet_me()
-    def job(self,route,body,retry=False):
+    def job(self,route,body,retry=False,spoken=False):
         if self.worker: return
+        if not retry and route in ('test','chat') and not body.get('reasoning'): self.reason_status=''
         self.started_at=time.monotonic()
         self.pet.blocked=False
         self.worker=Worker(route,body)
         self.worker.retry=retry
+        self.worker.spoken=spoken
         self.stop_job.show()
-        for w in (self.download,self.light,self.picker,self.refresh_models,self.try_model,self.ai): w.setEnabled(False)
+        for w in (self.think,self.reasoner,self.download,self.light,self.picker,self.refresh_models,self.try_model,self.ai): w.setEnabled(False)
         if route=='scan': self.result.setText('Checking local Ollama…')
         if route=='test': self.result.setText('Loading the model and testing a short reply…')
         if route=='pull': self.result.setText('Connecting to Ollama…')
-        self.worker.progress.connect(self.result.setText)
+        self.worker.progress.connect(self.ai_progress)
         self.worker.finished.connect(self.job_done)
         self.worker.start()
         self.update_status()
@@ -1041,7 +1187,7 @@ class Panel(QWidget):
                 note=failed+' ran out of memory. Trying '+fallback+' locally.'
                 if job.route=='chat': self.bubble(note)
                 body=dict(job.body,model=fallback,options=dict(job.body['options'],num_ctx=2048))
-                self.job(job.route,body,retry=True)
+                self.job(job.route,body,retry=True,spoken=job.spoken)
                 self.result.setText(note)
                 job.deleteLater()
                 return
@@ -1050,13 +1196,15 @@ class Panel(QWidget):
         if job.route in ('test','chat'):
             self.pet.blocked=bool(job.error and not job.isInterruptionRequested())
             if job.retry and not job.error:
+                status=self.reason_status
                 self.picker.setCurrentIndex(self.picker.findData(job.body['model']))
+                self.reason_status=status
                 self.result.setText('Switched to '+self.selected+' to fit available memory.')
         if job.route=='scan':
             self.set_models({} if job.error else job.answer,job.error)
         elif job.route=='test':
             elapsed=time.monotonic()-self.started_at
-            self.result.setText(job.error or f'Reply in {elapsed:.1f} s including load time · '+job.answer[:65])
+            self.result.setText(job.error or (self.reason_status or 'Local')+f' · Reply in {elapsed:.1f} s · '+job.answer[:65])
         elif job.route=='pull':
             if job.error: self.result.setText(job.error)
             else:
@@ -1073,7 +1221,14 @@ class Panel(QWidget):
             if not job.error and any(k in job.answer.lower() for k in ['remind','scheduled','alarm','notify you']):
                 self.bubble('AI text cannot schedule alerts. Use Remind me, then check the saved time in List.')
             if not self.isVisible() and not (self.pet.pocket.isVisible() and self.pet.pocket.mode=='chat'): self.pet.unread=True
-            if not job.error and self.read_aloud.isChecked(): self.pet.voice.speak(job.answer)
+            if job.spoken:
+                if self.pet.voice.active:
+                    if job.error: self.pet.voice.stop()
+                    else: self.pet.voice.speak(job.answer)
+            elif not job.error and self.read_aloud.isChecked(): self.pet.voice.speak(job.answer)
+        self.think.setEnabled(True)
+        self.reasoner.setEnabled(REASONER not in self.models)
+        self.reasoner.setText('Qwen3 1.7B installed' if REASONER in self.models else 'Get Qwen3 1.7B · thinking · 1.4 GB')
         for w in (self.picker,self.try_model,self.ai): w.setEnabled(bool(self.selected))
         self.light.setEnabled(LIGHT not in self.models)
         self.light.setText('Qwen 2.5 1.5B installed' if LIGHT in self.models else 'Download lighter Qwen 2.5 1.5B')
@@ -1165,6 +1320,7 @@ class Pet(QWidget):
         self.menu.addAction('Quick chat    Ctrl+Alt+J',self.quick_chat)
         self.menu.addAction('Activity',lambda:self.pocket.present('activity'))
         self.menu.addAction('Chat',lambda:self.open_panel(0))
+        self.menu.addAction('Talk',self.start_talking)
         self.menu.addAction('Tasks and reminders',lambda:self.open_panel(1))
         self.menu.addAction('Notes',lambda:self.open_panel(2))
         self.menu.addAction('Settings',lambda:self.open_panel(3))
@@ -1214,9 +1370,26 @@ class Pet(QWidget):
     def face_icon(self):
         if self.look[0]==2: return QIcon(self.sheets[0].copy(0,0,512,512))
         return icon(*self.look)
+    def activate_look(self):
+        if self.sheets:
+            self.panel.outfit.setCurrentIndex(0)
+            self.change_look('avatar',2)
+            return
+        # Explicit user gesture, only the named ZIPs in the standard Downloads directory.
+        downloads=QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if downloads:
+            try:
+                paths=[p for p in Path(downloads).glob('Nipun-Jr-Looks*.zip')
+                       if re.fullmatch(r'Nipun-Jr-Looks(?: *\(\d+\))?\.zip',p.name,re.I) and not p.is_symlink()]
+                for path in sorted(paths,key=lambda p:p.stat().st_mtime,reverse=True):
+                    try: self.install_look(path)
+                    except (OSError,zipfile.BadZipFile,RuntimeError,KeyError,ValueError): continue
+                    return
+            except OSError: pass
+        self.import_look()
     def import_look(self):
         path,_=QFileDialog.getOpenFileName(self.panel if self.panel.isVisible() else self,
-            'Choose an animated look pack',str(Path.home()/'Downloads'),'Look pack (*.zip)')
+            'Choose an animated look pack',QStandardPaths.writableLocation(QStandardPaths.DownloadLocation),'Look pack (*.zip)')
         if not path: return
         if self.sheets and QMessageBox.question(self,'My look','Replace the saved look? Keep the original ZIP to switch back.')!=QMessageBox.Yes: return
         try: self.install_look(path)
@@ -1258,6 +1431,9 @@ class Pet(QWidget):
         self.save_spot()
         self.show()
         if self.panel.isVisible(): self.open_panel(self.panel.stack.currentIndex())
+    def start_talking(self):
+        self.open_panel(0)
+        if not self.voice.active: self.voice.toggle()
     def quick_chat(self):
         self.show()
         self.ensure_visible()
@@ -1319,7 +1495,8 @@ class Pet(QWidget):
             self.pocket.present('hover')
     def pose(self,now):
         if self.alert.isVisible(): return 'joy'
-        if self.panel.worker or self.voice.target is not None: return 'busy'
+        if self.voice.target is not None: return 'focus'
+        if self.panel.worker: return 'busy'
         if self.goal is not None or self.drag is not None: return 'walk'
         if self.happy>now: return 'joy'
         if self.focus: return 'focus'

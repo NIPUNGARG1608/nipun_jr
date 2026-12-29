@@ -1,5 +1,5 @@
 NIPUN JR.   |   Junior and Pip
-Windows 10 / 11, x64 · version 1.4.0
+Windows 10 / 11, x64 · version 1.5.0
 
 IF YOU ARE UPGRADING
 
@@ -55,7 +55,29 @@ a small control without a character. Right-click for Move to corner, Wave,
 Walk and return or Take a nap. Try /pets, /pet, /corner or /mini in Chat.
 Activity tracks local work. It cannot see other apps or ChatGPT threads.
 
-VOICE
+THINK, MY LOOK AND TALK
+
+In Chat, Think requests reasoning when a compatible local Ollama model
+is selected. Junior uses the final reply for speech and chat. If no model
+is available, click Think for Local AI settings. Test response checks the
+selected model. Qwen3 1.7B is a smaller optional thinking model. Offline
+commands work without a model. The model cannot execute arbitrary code.
+
+My look switches to your local artwork and sets automatic outfits. If
+there is no saved pack, this button checks your Windows Downloads folder
+for Nipun-Jr-Looks.zip or a numbered copy, then offers a file picker.
+It does not delete, extract or upload files. Keep a private copy.
+
+Talk starts a spoken conversation. Wait for Listening and speak a
+sentence. The app listens again after speaking its reply, up to 650
+characters. Talk reads replies even when spoken replies for typing are off.
+Say yes to confirm a spoken action such as saving a task or opening a site.
+Any other reply cancels the pending action. Say "stop listening", press
+End talk, hide the panel or switch tabs to end. Silence ends the session.
+Speech recognition uses your default microphone. Free chat uses the same
+local model, profile and history as typed questions.
+
+VOICE DICTATION
 
 In Chat or Quick chat, tap Mic and wait until Wait changes to Stop. Speak
 a short sentence, pause, review the draft and press Enter. Stop cancels
@@ -64,7 +86,7 @@ first 650 characters of a command answer or AI reply. You can also use
 Win + H in the text field for Windows online voice typing, which uses
 Microsoft's online speech service.
 
-The Mic button uses Windows PowerShell and System.Speech locally. It needs
+Talk and Mic use Windows PowerShell and System.Speech locally. They need
 a working default microphone, permission for desktop apps and a compatible
 installed speech recognizer. Spoken replies need a Windows voice. The app
 does not store audio. Normal command and conversation rules apply to text
