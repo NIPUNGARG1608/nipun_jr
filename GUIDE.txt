@@ -1,5 +1,5 @@
 NIPUN JR.   |   Junior and Pip
-Windows 10 / 11, x64 · version 1.3.0
+Windows 10 / 11, x64 · version 1.3.1
 
 IF YOU ARE UPGRADING
 
@@ -135,6 +135,17 @@ quit Pip there, preserve a copy of the destination database, then put the
 backup in its place with the name pip.sqlite3. Start Pip again and check
 your sign-in preference. To recover a pet placed on another screen,
 right-click the tray icon and choose Centre pet.
+
+RECOVER A HIDDEN WINDOW
+
+Launch Nipun Jr from Start to bring the companion and chat back to your
+main display. If the shortcut fails, press Windows + R and paste this line.
+
+"%LOCALAPPDATA%\PipCompanion\runtime\Scripts\pythonw.exe" -s "%LOCALAPPDATA%\PipCompanion\app\NipunJr.pyz"
+
+If needed, save your work and restart Windows. The current installer can
+repair the same installation. Leave the data folder in place. Check
+startup.log or error.log inside that folder for any reported error.
 
 REMOVAL AND TROUBLESHOOTING
 

@@ -2,6 +2,27 @@
 import sys, os, time, random, math, subprocess, traceback, socket
 from pathlib import Path
 import sqlite3
+import updates
+PROGRAM=Path(__file__).resolve().parent
+
+
+WIN=sys.platform=='win32'
+BASE=Path(os.environ.get('PIP_PET_HOME',str(Path(os.environ.get('LOCALAPPDATA',Path.home()))/'PipCompanion')))
+BASE.mkdir(exist_ok=True,parents=True)
+
+def startup_message(text):
+    try: (BASE/'startup.log').write_text(text,encoding='utf-8')
+    except OSError: pass
+    if WIN:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0,text,'Nipun Jr.',0x10010)
+    elif sys.stderr:
+        print(text,file=sys.stderr)
+
+if (__name__=='__main__' and PROGRAM==BASE/'app'/updates.APP
+        and not {'--check','--install','--session'}.intersection(sys.argv[1:])):
+    sys.exit(updates.supervise(BASE,sys.argv[1:],startup_message))
+
 from PySide6.QtWidgets import QDateTimeEdit
 from PySide6.QtCore import QDateTime
 from core import addressed, reminder_request
@@ -12,13 +33,6 @@ from PySide6.QtCore import (Qt,QPoint,QTimer,QUrl,QEvent,QThread,Signal,QLockFil
 from PySide6.QtGui import QCursor,QDesktopServices,QPainter,QColor,QFont,QKeyEvent
 from core import Store,chat_body,ollama,SMALL,stamp,local_reply,scan_models,choose_model,EMPTY,OFFLINE
 from pet import draw,icon
-import updates
-PROGRAM=Path(__file__).resolve().parent
-
-
-WIN=sys.platform=='win32'
-BASE=Path(os.environ.get('PIP_PET_HOME',str(Path(os.environ.get('LOCALAPPDATA',Path.home()))/'PipCompanion')))
-BASE.mkdir(exist_ok=True,parents=True)
 RUNKEY=r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUNNAME='PipDesktopPet'
 FLAGS=Qt.Tool|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint
@@ -771,7 +785,8 @@ class Pet(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip('Click to chat • Drag to move • Right-click for options')
-        self.setWindowTitle('Pip')
+        self.setWindowTitle('Nipun Jr.')
+        self.shutting_down=False
         self.drag=None
         self.unread=False
         self.focus=None
@@ -801,7 +816,7 @@ class Pet(QWidget):
         self.menu.addSeparator()
         self.menu.addAction('Give a head scratch',self.pet_me)
         self.menu.addAction('Centre pet',self.recentre)
-        if QSystemTrayIcon.isSystemTrayAvailable():
+        if '--check' not in sys.argv and QSystemTrayIcon.isSystemTrayAvailable():
             self.menu.addAction('Hide / show pet',self.toggle_visible)
             self.tray.setContextMenu(self.menu)
             self.tray.activated.connect(self.tray_click)
@@ -814,6 +829,7 @@ class Pet(QWidget):
         self.clock.timeout.connect(self.second)
         self.clock.start(1000)
         QApplication.instance().screenRemoved.connect(lambda _:QTimer.singleShot(400,self.ensure_visible))
+        if '--check' in sys.argv: return
         self.show()
         if db.get('welcomed')!='yes' and '--login' not in sys.argv:
             self.open_panel(0)
@@ -829,6 +845,18 @@ class Pet(QWidget):
         self.update()
     def tray_click(self,why):
         if why==QSystemTrayIcon.Trigger: self.open_panel(0)
+    def summon(self):
+        # Place the pet and its panel together, even after undocking a display.
+        r=QApplication.primaryScreen().availableGeometry()
+        self.goal=None
+        self.showNormal()
+        self.panel.showNormal()
+        self.anchor=r.center().x()-self.width()//2
+        self.move(self.anchor,r.bottom()-self.height()-12)
+        self.raise_()
+        self.open_panel(0)
+        self.panel.activateWindow()
+        self.panel.entry.setFocus()
     def ensure_visible(self):
         if not QApplication.screenAt(self.geometry().center()): self.recentre()
         else: fit(self,self.pos(),self.screen())
@@ -875,8 +903,7 @@ class Pet(QWidget):
             try: marker.unlink()
             except OSError: pass
             else:
-                self.ensure_visible()
-                self.open_panel(0)
+                self.summon()
         self.panel.update_status()
         if self.focus and time.time()>=self.focus: self.focus=None
     def open_panel(self,i=0):
@@ -935,6 +962,9 @@ class Pet(QWidget):
         else: self.goal=None
         self.update()
     def closeEvent(self,event):
+        if self.shutting_down:
+            event.accept()
+            return
         event.ignore()
         if self.tray.isVisible():
             self.panel.hide()
@@ -966,8 +996,12 @@ class Pet(QWidget):
                 self.panel.worker.cancel()
                 self.panel.worker.finished.connect(self.quit)
             return
+        self.shutting_down=True
+        self.tick.stop()
+        self.clock.stop()
+        self.panel.daily.stop()
         self.tray.hide()
-        QApplication.quit()
+        QApplication.exit(updates.REOPEN if self.panel.restart else 0)
 
 def main():
     app=QApplication(sys.argv)
@@ -980,16 +1014,35 @@ def main():
         db=Store(':memory:')
         if len(sys.argv)>2 and sys.argv[2]!=updates.VERSION: return 2
         assert db.command('task test')[0].startswith('Added')
+        # Check the actual widget constructors and avatar renderer, offline.
+        db.set('welcomed','yes')
+        pet=Pet(db)
+        pet.hide()
+        pet.grab()
+        pet.panel.grab()
+        pet.tick.stop()
+        pet.clock.stop()
+        pet.panel.daily.stop()
         db.db.close()
         return 0
     lock=QLockFile(str(BASE/'instance.lock'))
     lock.setStaleLockTime(0)
-    if not lock.tryLock(100):
+    if not lock.tryLock(900):
         if '--install' not in sys.argv:
+            marker=BASE/'show.request'
+            marker.touch()
+            for _ in range(40):
+                if not marker.exists(): return 0
+                time.sleep(.1)
+            if lock.tryLock(200):
+                marker.unlink(missing_ok=True)
+            else:
+                startup_message('Another copy is running but did not respond. Save your work, restart Windows, then open Nipun Jr from Start.')
+                return 0
+        else:
             (BASE/'show.request').touch()
-            return 0
-        QMessageBox.information(None,'Nipun Jr.','The companion is already running. Right-click it and choose Quit before reinstalling.')
-        return 1
+            QMessageBox.information(None,'Nipun Jr.','Junior is running. Right-click the character and choose Quit before reinstalling.')
+            return 1
     if '--install' in sys.argv:
         try:
             dest=BASE/'app'
@@ -1004,7 +1057,13 @@ def main():
         finally: lock.unlock()
     db=Store(BASE/'pip.sqlite3')
     pet=Pet(db)
-    pet.panel.scan()
+    def ready():
+        if '--login' not in sys.argv:
+            pet.summon()
+        if pet.isVisible() and ('--login' in sys.argv or pet.panel.isVisible()):
+            updates.acknowledge_launch(BASE)
+        pet.panel.scan()
+    QTimer.singleShot(100,pet,ready)
     if db.get('intro13')!='seen' and '--login' not in sys.argv:
         db.set('intro13','seen')
         pet.open_panel(0)
@@ -1013,15 +1072,12 @@ def main():
     code=app.exec()
     db.db.close()
     lock.unlock()
-    if pet.panel.restart:
-        subprocess.Popen([sys.executable,'-s',str(BASE/'app'/'pip_pet.py')],cwd=BASE)
     return code
 
 if __name__=='__main__':
     try: sys.exit(main())
     except Exception:
         (BASE/'error.log').write_text(traceback.format_exc(),encoding='utf-8')
-        if WIN:
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(0,'Pip could not start. See '+str(BASE/'error.log'),'Pip',16)
+        if WIN and '--session' not in sys.argv and '--check' not in sys.argv:
+            startup_message('Junior could not start. See '+str(BASE/'error.log'))
         raise

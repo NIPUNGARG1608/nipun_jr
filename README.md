@@ -12,6 +12,12 @@ A Windows desktop companion with two animated characters, Junior and Pip the red
 
 The unsigned installer uses 64-bit Python 3.10–3.14 and installs PySide6 Essentials into a separate environment. It offers Python 3.12 through Windows Package Manager if needed. Internet access is required for missing dependencies. Follow your device’s software policies. The program uses the original Pip data folder to keep existing profiles and notes. After installation you can delete the downloaded ZIP and extracted folder.
 
+## If Junior disappeared after an update
+
+Open **Nipun Jr** from Start. Version 1.3.1 brings the character and chat onto the main screen on a manual launch. The launcher waits for the previous session to exit before restarting and reports startup failures. Automatic sign-in still uses your saved desktop position.
+
+If the shortcut does nothing, save your work, restart Windows and try again. If necessary, download the Windows ZIP above, extract it and run **Install.cmd** to repair the same installation. Quit an existing copy first. Keep the folder `%LOCALAPPDATA%\PipCompanion` intact. The database and backups are there. If Junior still does not open, look in that folder for `startup.log` and `error.log`. Never publish your database or private log details.
+
 ## What changed in 1.3
 
 Already running 1.2? Open **Settings → Check for updates → Update and restart**. You can keep the existing installation. Reopen **Nipun Jr** from Start to bring a hidden companion back. Under **Settings → Character**, pick Junior or the panda, a hairstyle and facial hair. Junior is an original cartoon character.

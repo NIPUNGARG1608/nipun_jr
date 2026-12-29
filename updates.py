@@ -10,7 +10,7 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = '1.3.0'
+VERSION = '1.3.1'
 ROOT = 'https://raw.githubusercontent.com/NIPUNGARG1608/nipun_jr/main/downloads/'
 APP = 'NipunJr.pyz'
 PREVIOUS = 'previous.pyz'
@@ -77,3 +77,43 @@ def install(base,data,version,backup_db):
         backup_db(backups/f'before-{VERSION}-{time.time_ns()}.sqlite3')
         write_atomic(base/PREVIOUS,target.read_bytes())
         os.replace(candidate,target)
+
+# The small launcher stays alive until the UI has finished. It can start a
+# fresh interpreter after the old one has *exited*, including its Qt cleanup.
+REOPEN = 75
+
+def supervise(base, args, report):
+    import secrets
+    target=base/'app'/APP
+    restart=False
+    while True:
+        token=secrets.token_hex(12)
+        ack=base/('started-'+token)
+        env=dict(os.environ, JUNIOR_LAUNCH_ID=token)
+        mode=['--reopened'] if restart else args
+        cmd=[sys.executable,'-s',str(target),'--session',*mode]
+        try:
+            process=subprocess.Popen(cmd,cwd=base,env=env)
+        except OSError as exc:
+            report('Windows could not start Junior. Run Install.cmd again to repair the existing app.\n'+str(exc))
+            return 1
+        try:
+            deadline=time.monotonic()+25
+            while process.poll() is None and not ack.is_file():
+                if time.monotonic()>=deadline:
+                    report('Junior has not confirmed startup. Check the system tray. If still missing, restart Windows and open Nipun Jr from Start.')
+                    break
+                time.sleep(.1)
+            code=process.wait()
+        finally:
+            ack.unlink(missing_ok=True)
+        if code!=REOPEN:
+            if code:
+                report('Nipun Jr stopped unexpectedly (exit '+str(code)+'). Your saved data is separate from the app. Check the startup log in '+str(base)+' or run Install.cmd to repair it.')
+            return code
+        restart=True
+
+def acknowledge_launch(base):
+    token=os.environ.get('JUNIOR_LAUNCH_ID','')
+    if re.fullmatch('[0-9a-f]{24}',token):
+        (base/('started-'+token)).touch()

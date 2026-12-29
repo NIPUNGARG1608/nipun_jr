@@ -112,6 +112,7 @@ class DialogTests(unittest.TestCase):
             self.pet.second()
             self.assertTrue(self.p.isVisible())
             self.assertTrue(self.pet.isVisible())
+            self.assertLess(abs(self.pet.geometry().center().x()-self.app.primaryScreen().availableGeometry().center().x()),3)
     def test_cancel(self):
         self.p.fill('@reminder')
         self.p.picker_dialog.reject()

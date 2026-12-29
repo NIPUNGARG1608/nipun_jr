@@ -86,3 +86,50 @@ class UpdateTests(unittest.TestCase):
             updates.install(self.base,self.original,'99.1.0',self.db.backup)
         self.assertFalse((self.base/updates.PREVIOUS).exists())
         self.assertEqual(self.app.read_bytes(),self.original)
+
+    def test_visible_restart_in_real_event_loop(self):
+        """Drive a complete packaged update using only a temporary user profile."""
+        with zipfile.ZipFile(self.app) as z:
+            files={n:z.read(n) for n in z.namelist()}
+        script=self.app.parent/'pip_pet.py'
+        script.write_bytes((ROOT/'launch.py').read_bytes())
+        self.db.set('daily_updates','0')
+        self.db.set('welcomed','yes')
+        self.db.set('intro13','seen')
+        self.db.set('x','-30000')
+        self.db.set('y','-30000')
+        original=files['__main__.py']
+        def instrument(action):
+            # Replace only hardware discovery and inject test clicks inside this copy.
+            return original.replace(b'        pet.panel.scan()',b'        pass').replace(
+                b'    code=app.exec()',action.encode()+b'\n    code=app.exec()')
+        files['__main__.py']=instrument("""
+    def upgrade():
+        (BASE/'old-visible').write_text(str(pet.isVisible() and pet.panel.isVisible()))
+        pet.panel.apply_build((BASE/'next.pyz').read_bytes(),'99.0.0')
+    QTimer.singleShot(500,upgrade)
+    QTimer.singleShot(12000,lambda:QApplication.exit(3))
+""")
+        self.app.write_bytes(bundle(files))
+        files['updates.py']=files['updates.py'].replace(updates.VERSION.encode(),b'99.0.0')
+        files['__main__.py']=instrument("""
+    def finish():
+        rect=app.primaryScreen().availableGeometry()
+        ok=(pet.isVisible() and pet.panel.isVisible() and rect.intersects(pet.geometry())
+            and rect.intersects(pet.panel.geometry()) and '--reopened' in sys.argv
+            and len(db.items())==2 and db.get('owner')=='Alex')
+        (BASE/'new-visible').write_text(str(ok))
+        pet.quit()
+    QTimer.singleShot(550,finish)
+""")
+        (self.base/'next.pyz').write_bytes(bundle(files))
+        subprocess.run([sys.executable,'-s',str(script)],check=True,timeout=26,cwd=self.base)
+        self.assertEqual((self.base/'old-visible').read_text(),'True')
+        self.assertEqual((self.base/'new-visible').read_text(),'True')
+        self.assertFalse((self.base/'instance.lock').exists())
+        self.assertFalse(list(self.base.glob('started-*')))
+    def test_failed_launch_is_reported(self):
+        warnings=[]
+        with patch('updates.subprocess.Popen',side_effect=OSError('startup test')):
+            self.assertEqual(updates.supervise(self.base,[],warnings.append),1)
+        self.assertIn('Install.cmd',warnings[0])
