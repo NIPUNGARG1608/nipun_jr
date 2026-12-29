@@ -10,7 +10,7 @@ import tempfile
 import time
 import urllib.request
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 ROOT = 'https://raw.githubusercontent.com/NIPUNGARG1608/nipun_jr/main/downloads/'
 APP = 'NipunJr.pyz'
 PREVIOUS = 'previous.pyz'

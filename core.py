@@ -32,53 +32,96 @@ open gmail
 search for local events
 
 Use the list tab to manage everything. Use Settings to change our names or add local AI."""
-CLOCK = r'(\d{1,2})(?::(\d\d))?\s*(am|pm)?'
-UNITS = r'(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)'
+UNITS = r'(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)'
 def stamp(ts):
-    return datetime.fromtimestamp(ts).strftime('%a %d %b, %I:%M %p').replace(', 0',', ')
+    dt=datetime.fromtimestamp(ts)
+    return dt.strftime('%a %d %b, %I:%M:%S %p' if dt.second else '%a %d %b, %I:%M %p').replace(', 0',', ')
+
+def addressed(s,name):
+    alias=r'(?:nipun\s+j(?:unio)?r\.?|junior|pip|'+re.escape(name)+r')'
+    s=re.sub(r'^(?:(?:hey|hi|hello|ok|okay)[, !]+)?'+alias+r'[,! :]+','',s.strip(),flags=re.I)
+    return re.sub(r'^(?:(?:hey|please|pls|plz|can (?:you|u)|could (?:you|u)|would you|will you|i (?:want|need) (?:you|u) to|just|kindly)[, !]+)+','',s,flags=re.I).strip()
+
+def reminder_request(s):
+    """Recognise explicit reminder requests before chat or task routing."""
+    s=' '.join(s.split()).strip(' ,?!')
+    if len(s)>800: return None
+    if re.match(r'^(?:remember|note|task|todo)\b',s,re.I): return None
+    s=re.sub(r'^(?:remimd|remid|remnd|reminde|remindme|remind me me)\b','remind me',s,flags=re.I)
+    if re.search(r"\b(?:don['’]?t|do not|never|cancel|delete|remove|stop)\s+(?:please\s+)?(?:remind|(?:my|the|a) reminder)",s,re.I):
+        return None
+    m=re.match(r'^(?:remind(?:\s+me)?|(?:set|add|make|create|schedule|give)(?:\s+me)?(?:\s+(?:a|an|the))?\s+(?:reminder|alarm)(?:\s+for me)?|reminder|notify me|alert me|ping me|wake me up|don[’\x27]?t let me forget|make sure (?:you )?remind me)\b[,: ]*(.*)',s,re.I)
+    if m:
+        body=m[1]
+    else:
+        m=re.match(r'^(.+?)[ ,.!]+(?:so |and |please |can you )?(?:remind me|set a reminder)\b(.*)',s,re.I)
+        if not m: return None
+        body=m[1]+' '+re.sub(r'^\s*(?:(?:of|about|for) (?:that|this|it)|please)\b','',m[2],flags=re.I)
+    body=re.sub(r'[, ]+(?:thanks|please|pls|plz)[.!?]*$','',body,flags=re.I)
+    return body.strip(' .,!?:')
+
+def clean_title(text):
+    text=re.sub(r'^(?:(?:to|of|about|for|that|and|please|later)\s+)+','',text.strip(' ,.:!?'),flags=re.I)
+    return text.strip(' ,.:!?')
 
 def parse_alarm(s, now):
-    """Return (timestamp, title, daily) using local wall time."""
-    rev=None
-    rel = r'(\d+)\s*'+UNITS
-    m = re.fullmatch(r'in\s+'+rel+r'\s+(?:to\s+)?(.+)',s,re.I|re.S)
-    if not m:
-        rev = re.fullmatch(r'(?:to\s+)?(.+?)\s+in\s+'+rel,s,re.I|re.S)
-        if rev:
-            title,n,u = rev.groups()
-    else:
-        n,u,title = m.groups()
-    if m or rev:
-        delay = int(n)*{'s':1,'m':60,'h':3600,'d':86400}[u.lower()[0]]
-        if not 1 <= delay <= 366*86400: raise ValueError
-        return now+delay,title.strip(),False
-    when = r'(?:(today|tomorrow|daily|every day|\d{4}-\d\d-\d\d)\s+)?(?:at\s+)?'+CLOCK
-    m = re.fullmatch(when+r'\s+(?:to\s+)?(.+)',s,re.I|re.S)
-    if m:
-        day,hour,minute,ap,title=m.groups()
-    else:
-        m = re.fullmatch(r'(?:to\s+)?(.+?)\s+((?:(?:today|tomorrow|daily|every day|\d{4}-\d\d-\d\d)\s+(?:at\s+)?|at\s+)'+CLOCK+r')',s,re.I|re.S)
-        if not m: raise ValueError
-        title=m[1]
-        day,hour,minute,ap=re.fullmatch(when,m[2],re.I).groups()
-    if title.strip().lower() in ('to','pm','am','today','tomorrow'): raise ValueError
-    if re.match(r'^(today|tomorrow)\s+',title,re.I) and not day:
-        day,title=title.split(None,1)
-        title=re.sub(r'^to\s+','',title,flags=re.I)
-    day=(day or '').lower()
-    h=int(hour)
+    """Parse one unambiguous time. Leave incomplete requests to the date picker."""
+    if len(s)>750 or not s: raise ValueError
+    s=' '.join(s.split()).strip(' ,.!?')
+    s=re.sub(r'\b([ap])\.m\.?\b',r'\1m',s,flags=re.I)
+    s=re.sub(r'\b(noon|midday)\b','12 pm',s,flags=re.I)
+    s=re.sub(r'\bmidnight\b','12 am',s,flags=re.I)
+    s=re.sub(r'\b(?:half an hour|half hour)\b','30 minutes',s,flags=re.I)
+    s=re.sub(r'\b(?:a|an) (minute|hour|second|day)\b',r'1 \1',s,flags=re.I)
+    values='zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split()
+    num={n:str(i) for i,n in enumerate(values)}
+    num.update(thirty='30',forty='40',sixty='60')
+    s=re.sub(r'\b('+'|'.join(num)+r')(?=\s*(?:'+UNITS+r'|am|pm)\b)',lambda m:num[m[1].lower()],s,flags=re.I)
+    s=re.sub(r'\b(?:tmr|tmrw|tom|tomorow)\b','tomorrow',s,flags=re.I)
+    if re.search(r'\b(?:before|earlier|yesterday|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekly|weekdays?|every (?!day\b)|january|february|march|april|may|june|july|august|september|october|november|december)\b|\d[/]\d|\d(?:st|nd|rd|th)\b',s,re.I):
+        raise ValueError
+    rel=r'(?:(?:in|after|for)\s+(\d{1,6})\s*('+UNITS+r')\b|(\d{1,6})\s*('+UNITS+r')\s+(?:from now|later)\b)'
+    matches=list(re.finditer(r'\b'+rel,s,re.I))
+    if matches:
+        if len(matches)!=1: raise ValueError
+        m=matches[0]
+        n,u=(m[1],m[2]) if m[1] else (m[3],m[4])
+        title=clean_title(s[:m.start()]+' '+s[m.end():])
+        if re.search(r'\b(?:today|tomorrow|daily|every day|at \d|\d+\s*(?:am|pm|'+UNITS+r'))\b',title,re.I):
+            raise ValueError
+        delay=int(n)*{'s':1,'m':60,'h':3600,'d':86400}[u.lower()[0]]
+        if not 1<=delay<=366*86400 or not title or title.lower() in ('to','about','for','of'): raise ValueError
+        return now+delay,title,False
+    days=list(re.finditer(r'\b(today|tomorrow|daily|every day|\d{4}-\d\d-\d\d|tonight)\b',s,re.I))
+    if len(days)>1: raise ValueError
+    day=days[0][0].lower() if days else ''
+    if days: s=s[:days[0].start()]+' '+s[days[0].end():]
+    # Accept explicit 12-hour times or a colon-separated clock in 24-hour form.
+    clocks=list(re.finditer(r'(?<![\w:/.-])(?:(?:at|by|for|around)\s+)?(\d{1,2})(?:(?::|\.)(\d\d))?\s*(am\b|pm\b|(?=\s|[,!?]|$))',s,re.I))
+    clocks=[m for m in clocks if m[2] or m[3] or re.match(r'(?:at|by|for|around)\s',m[0],re.I)]
+    if len(clocks)!=1: raise ValueError
+    m=clocks[0]
+    h=int(m[1])
+    ap=m[3].lower()
     if ap:
         if not 1<=h<=12: raise ValueError
-        h=h%12+(12 if ap.lower()=='pm' else 0)
+        h=h%12+(12 if ap=='pm' else 0)
+    elif not m[2] and h<=12:
+        if day=='tonight' and 1<=h<=11: h+=12
+        else: raise ValueError
+    title=' '.join((s[:m.start()]+' '+s[m.end():]).split())
+    title=clean_title(re.sub(r'\s+(?:at|by|for|on)$','',title,flags=re.I))
+    if not title or title.lower() in ('to','of','for','about','me','later','that','it','wake me up to'): raise ValueError
+    if re.search(r'\b(?:morning|afternoon|evening|night|\d+\s*(?:minutes?|mins?|hours?|hrs?))\b',title,re.I): raise ValueError
     daily=day in ('daily','every day')
     dt=datetime.fromtimestamp(now)
     if day=='tomorrow': dt+=timedelta(days=1)
     elif day and day[0].isdigit(): dt=datetime.strptime(day,'%Y-%m-%d')
-    dt=dt.replace(hour=h,minute=int(minute or 0),second=0,microsecond=0)
+    dt=dt.replace(hour=h,minute=int(m[2] or 0),second=0,microsecond=0)
     if dt.timestamp()<=now:
         if day and not daily: raise ValueError
         dt+=timedelta(days=1)
-    return dt.timestamp(),title.strip(),daily
+    return dt.timestamp(),title,daily
 
 class Store:
     def __init__(self, path):
@@ -144,18 +187,38 @@ class Store:
         terms=set(re.findall(r'\w{3,}',s.lower()))
         notes=sorted(self.items('note'),key=lambda r:len(terms.intersection(re.findall(r'\w+',r['title'].lower()))),reverse=True)
         return 'Notebook:\n'+'\n'.join(r['title'][:400] for r in notes[:8])[:1600]+'\n'+self.brief()[:1050]
+    def save_alarm(self,title,ts,daily=False):
+        idx=self.add('alarm',title,ts,daily)
+        row=self.db.execute("SELECT * FROM items WHERE id=? AND kind='alarm' AND done=0",(idx,)).fetchone()
+        if not row: raise sqlite3.DatabaseError('Reminder missing')
+        return ('Every day starting ' if daily else 'Reminder set for ')+stamp(row['due'])+'\n'+row['title']+'\nSaved in List · #'+str(idx)
     def command(self,s,now=None):
         """Reply, optional local action. None means free chat."""
         now=time.time() if now is None else now
         s=s.strip()
-        name=self.get('pet','Pip')
-        s=re.sub(r'^(?:hey\s+)?'+re.escape(name)+r'[,! ]+','',s,flags=re.I).strip()
+        name=self.get('pet','Nipun Jr')
+        s=addressed(s,name)
         low=s.lower().strip(' ?!.')
-        if low in ('hello','hi','hey','hey there',name.lower(),'good morning'):
-            return 'Hey '+self.get('owner','friend')+'! I have %d open tasks for you. Type “today” for the rundown.'%len(self.items('task')),None
+        if re.fullmatch(r"(?:(?:show|list|tell|read|check|what(?:['’]s| are)|do i have)(?: me)? )?(?:(?:my|all|any|the|upcoming|pending|scheduled|current|open|today['’]s) )*(?:tasks|reminders|alarms|schedule|plans|to-do list)(?: for today)?",low):
+            return self.brief(),None
+        if low in ('hello','hi','hey','hey there',name.lower(),'good morning','hi junior','hey junior','hello junior','good evening','good afternoon'):
+
+            return 'Hey '+self.get('owner','friend')+'!\n'+self.brief(),None
+        if low in ('what time is it','what is the time','time','what time is it now','what is the date','date'):
+            return datetime.fromtimestamp(now).strftime('%A, %d %B %Y · %I:%M %p'),None
         if low in ('help','commands','what can you do','/help'): return HELP,None
         if low in ('today','my day','tasks','list','what do i have today','reminders','plan my day'): return self.brief(),None
-        m=re.fullmatch(r'(task|todo|add task|note|remember(?: that)?)[ :]+(.+)',s,re.I|re.S)
+        if low in ('set a reminder','remind me','new reminder','add a reminder','reminder'):
+            return 'I didn’t set an alert yet. Choose a time and save.',('pick','')
+        request=reminder_request(s)
+        if request is not None:
+            try:
+                ts,title,daily=parse_alarm(request,now)
+                if not title or len(title)>500: raise ValueError
+            except (ValueError,OverflowError,OSError):
+                return 'I didn’t set an alert yet. Choose the time and save it.',('pick',clean_title(request))
+            return self.save_alarm(title,ts,daily),None
+        m=re.fullmatch(r'(task|todo|add (?:a )?task(?: to)?|note|remember(?: that)?)[ :]+(.+)',s,re.I|re.S)
         if m:
             note=m[1].lower().startswith(('note','remember'))
             title=m[2].strip()
@@ -180,15 +243,6 @@ class Store:
             if not 1<=minutes<=720: return 'Choose 1 to 720 minutes.',None
             self.add('focus',m[2] or 'Focus session',now+minutes*60)
             return f'{minutes} minutes. Headphones on. I’ll let you know when time’s up.',None
-        m=re.fullmatch(r'(?:remind(?: me)?|reminder)[: ]+(.+)',s,re.I|re.S)
-        if m:
-            try:
-                ts,title,daily=parse_alarm(m[1],now)
-                if not title or len(title)>500: raise ValueError
-            except (ValueError,OverflowError,OSError):
-                return 'I didn’t set anything. Try “remind me tomorrow at 7 pm to call home” or “remind me in 20 min to check the deck”.',None
-            self.add('alarm',title,ts,daily)
-            return ('Every day starting ' if daily else 'Reminder set for ')+stamp(ts)+'\n'+title,None
         if low.startswith('open '):
             key=low[5:].strip()
             if key in SITES: return 'Opening '+key+'.',('url',SITES[key])
@@ -272,7 +326,7 @@ def ollama(route,body,progress=None,port=11434,register=None):
     finally: conn.close()
 
 def chat_body(db,history,question,model=MODEL):
-    system=('You are '+db.get('pet','Pip')+', a friendly desktop pet for '+db.get('owner','friend')+
+    system=('You are '+db.get('pet','Nipun Jr')+', a friendly desktop pet for '+db.get('owner','friend')+
             '. Be concise, specific and honest. Give practical steps. You only write text. You cannot take actions, set reminders, see the screen, or browse. Never claim to have done those things. '
             'To add a reminder, tell the user to type "remind me in 20 min to ...". The date on this computer is '+str(datetime.now())[:16]+
             '. User preferences: '+db.get('about','I prefer practical, direct feedback.')+

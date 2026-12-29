@@ -1,6 +1,10 @@
 """Pip desktop companion. Run with Python 3.10+ and PySide6 Essentials."""
 import sys, os, time, random, math, subprocess, traceback, socket
 from pathlib import Path
+import sqlite3
+from PySide6.QtWidgets import QDateTimeEdit
+from PySide6.QtCore import QDateTime
+from core import addressed, reminder_request
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QPushButton,QFrame,QVBoxLayout,QHBoxLayout,
     QMenu,QSystemTrayIcon,QStackedWidget,QScrollArea,QLineEdit,QCheckBox,QMessageBox,QPlainTextEdit,
     QComboBox,QDialog,QFileDialog)
@@ -167,6 +171,57 @@ class ChatBox(QPlainTextEdit):
             self.sent.emit()
         else: super().keyPressEvent(event)
 
+class ReminderDialog(QDialog):
+    """Only the explicit Save button creates an alert."""
+    def __init__(self,parent,title=''):
+        super().__init__(parent,Qt.Dialog|Qt.WindowStaysOnTopHint)
+        self.setWindowTitle('Nipun Jr. • Reminder')
+        self.setFixedWidth(362)
+        self.setModal(True)
+        self.setStyleSheet('QDialog {background:#fffaf3;border-radius:0} QDateTimeEdit {background:white;border:1px solid #d3c8d7;border-radius:9px;padding:8px;} QCalendarWidget QWidget {background:white;color:#31283a;} QCalendarWidget QToolButton {background:#6554b3;color:white}')
+        v=QVBoxLayout(self)
+        v.setContentsMargins(18,18,18,18)
+        v.setSpacing(11)
+        v.addWidget(label('Set a reminder','name'))
+        v.addWidget(label('Nothing is scheduled until you save.','fine'))
+        self.title=QLineEdit()
+        self.title.setPlaceholderText('What should I remind you about?')
+        self.title.setMaxLength(500)
+        self.title.setText(title[:500])
+        v.addWidget(self.title)
+        v.addWidget(label('DATE & TIME   ·   LOCAL','tag'))
+        self.when=QDateTimeEdit()
+        self.when.setCalendarPopup(True)
+        self.when.setDisplayFormat('ddd, dd MMM yyyy   hh:mm:ss AP')
+        self.later(15)
+        v.addWidget(self.when)
+        line(v,*[button(cap,lambda n=n:self.later(n)) for cap,n in [('10 min',10),('30 min',30),('1 hour',60)]])
+        self.daily=checkbox('Repeat daily',False)
+        v.addWidget(self.daily)
+        self.error=label('','fine',True)
+        v.addWidget(self.error)
+        self.save=button('Save reminder',self.commit,'primary')
+        line(v,button('Cancel',self.reject),None,self.save)
+        for b in self.findChildren(QPushButton): b.setAutoDefault(False)
+        self.title.setFocus()
+    def later(self,n):
+        d=QDateTime.currentDateTime().addSecs(n*60)
+        self.when.setDateTime(d)
+    def commit(self):
+        title=self.title.text().strip()
+        ts=self.when.dateTime().toSecsSinceEpoch()
+        if not title:
+            self.error.setText('Enter what you want to remember.')
+        elif ts<=time.time():
+            self.error.setText('Choose a time in the future.')
+        else:
+            try: self.receipt=self.parent().db.save_alarm(title,ts,self.daily.isChecked())
+            except sqlite3.Error:
+                self.error.setText('Could not save to disk. Check available space.')
+                return
+            self.accept()
+
+
 class Panel(QWidget):
     def __init__(self,pet):
         super().__init__(None,FLAGS)
@@ -184,7 +239,7 @@ class Panel(QWidget):
         v.setContentsMargins(18,16,18,16)
         v.setSpacing(11)
         self.face=label('')
-        self.face.setPixmap(icon().pixmap(50,48))
+        self.face.setPixmap(icon(*self.pet.look).pixmap(50,48))
         self.title=label('','name')
         self.status=label('','fine')
         self.head=QWidget()
@@ -230,7 +285,7 @@ class Panel(QWidget):
         self.quick=QWidget()
         quick=QHBoxLayout(self.quick)
         quick.setContentsMargins(0,0,0,0)
-        for title,cmd in [('My day','today'),('Focus 25','focus 25'),('Remind me','remind me in '),('Help','help')]:
+        for title,cmd in [('My day','today'),('Focus 25','focus 25'),('Remind me','@reminder'),('Help','help')]:
             quick.addWidget(button(title,lambda s=cmd:self.fill(s)))
         v.addWidget(self.quick)
         self.editor=QWidget()
@@ -260,11 +315,11 @@ class Panel(QWidget):
     def keyPressEvent(self,e):
         if e.key()==Qt.Key_Escape: self.hide()
     def welcome(self):
-        self.bubble('Hey '+self.db.get('owner','friend')+'! I’m '+self.db.get('pet','Pip')+'. Drag me anywhere. Click me when you need a hand.')
+        self.bubble('Hey '+self.db.get('owner','friend')+'! I’m '+self.db.get('pet','Nipun Jr')+'. Drag me anywhere. Click me when you need a hand.')
         if self.db.items('task') or self.db.items('alarm'):
             self.bubble(self.db.brief())
             return
-        self.bubble('Try typing\ntask Finish my presentation\nremember A new project idea\nremind me at 7 pm to take a break')
+        self.bubble('Try “remind me in 30 seconds to stretch”, or tap Remind me and choose a time.')
         if not self.ai.isChecked(): self.bubble('My commands work offline. For free-form chat, enable local AI in Settings.')
     def bubble(self,s,mine=False):
         w=label(s,'me' if mine else 'them',True)
@@ -289,13 +344,16 @@ class Panel(QWidget):
         self.refresh()
         if i!=3: self.entry.setFocus()
     def refresh(self):
-        self.title.setText(self.db.get('pet','Pip')[:14])
+        self.title.setText(self.db.get('pet','Nipun Jr')[:14])
+        self.alarm_count=len(self.db.items('alarm'))
         self.pet.check_focus()
         self.update_status()
         i=self.stack.currentIndex()
         if i not in (1,2): return
         v=self.book if i==2 else self.rows
         clear(v)
+        if i==1:
+            v.addWidget(button('+  New reminder',lambda:self.pick_reminder(),'primary'))
         groups=[('note','SAVED NOTES','Your notes will appear here.')] if i==2 else [
             ('focus','FOCUS',''),('alarm','REMINDERS','Try “remind me in 10 min to stretch”.'),('task','OPEN TASKS','Type a task below to add it.')]
         for kind,heading,empty in groups:
@@ -320,9 +378,13 @@ class Panel(QWidget):
                 if row['due']: block.addWidget(label(('Daily · ' if row['daily'] else '')+stamp(row['due']),'fine'))
                 block.addWidget(text)
                 h.addLayout(block,1)
+                if kind=='task':
+                    text.setMaximumWidth(154)
+                    h.addWidget(button('Remind',lambda t=row['title']:self.pick_reminder(t),'flat','Schedule an alert for this task'))
                 h.addWidget(button('×',lambda n=idx:self.remove(n),'flat','Remove'))
                 v.addWidget(box)
     def update_status(self):
+        self.tabs[1].setText('List'+(' · '+str(self.alarm_count) if getattr(self,'alarm_count',0) else ''))
         if self.worker: value={'pull':'Downloading…','scan':'Checking Ollama…'}.get(self.worker.route,'Thinking…')
         elif self.pet.focus:
             left=max(0,math.ceil(self.pet.focus-time.time()))
@@ -339,7 +401,29 @@ class Panel(QWidget):
         self.db.finish(idx)
         self.pet.pet_me()
         self.refresh()
+    def pick_reminder(self,title=''):
+        if getattr(self,'picker_dialog',None) and self.picker_dialog.isVisible():
+            self.picker_dialog.raise_()
+            return
+        dlg=ReminderDialog(self,title)
+        self.picker_dialog=dlg
+        def finish(result):
+            if result:
+                if self.entry.toPlainText().strip()==title: self.entry.clear()
+                self.tab(0)
+                self.bubble(dlg.receipt)
+                self.pet.pet_me()
+            else:
+                self.tab(0)
+                self.bubble('Cancelled. No new reminder was saved.')
+            self.picker_dialog=None
+            dlg.deleteLater()
+        dlg.finished.connect(finish)
+        dlg.open()
     def fill(self,s):
+        if s=='@reminder':
+            self.pick_reminder(self.entry.toPlainText().strip())
+            return
         if s.endswith(' '):
             self.entry.setPlainText(s)
             self.entry.moveCursor(self.entry.textCursor().MoveOperation.End)
@@ -350,7 +434,10 @@ class Panel(QWidget):
         if not text: return
         i=self.stack.currentIndex()
         if i==2: text='note '+text
-        elif i==1 and not text.lower().startswith(('remind ','reminder ','task ','focus ','todo ')): text='task '+text
+        elif i==1:
+            raw=addressed(text,self.db.get('pet','Nipun Jr'))
+            if reminder_request(raw) is None and not raw.lower().startswith(('task ','focus ','todo ')):
+                text='task '+text
         self.entry.clear()
         self.submit(text,i)
     def submit(self,s,i=0):
@@ -358,8 +445,18 @@ class Panel(QWidget):
             self.entry.setPlainText(s)
             QMessageBox.information(self,'Long message','Keep messages under 4,500 characters.')
             return
-        answer,action=self.db.command(s)
-        if i and answer and answer.startswith(('Added task','I’ll remember','Reminder set','Every day')):
+        try: answer,action=self.db.command(s)
+        except sqlite3.Error:
+            self.entry.setPlainText(s)
+            self.bubble('Could not verify the save. Check List before trying again.')
+            self.tab(0)
+            return
+        if action and action[0]=='pick':
+            self.tab(0)
+            self.bubble(s,True)
+            self.pick_reminder(action[1])
+            return
+        if i and answer and answer.startswith(('Added task','I’ll remember')):
             self.refresh()
             self.pet.pet_me()
             return
@@ -382,7 +479,7 @@ class Panel(QWidget):
             self.last_question=s
             self.job('chat',chat_body(self.db,self.history,s,self.selected))
         elif not self.models:
-            self.bubble(self.result.text() or 'Open Settings to check local models.')
+            self.bubble('Free chat needs a local model. Open Settings → Local AI. Reminders, tasks and notes work now.\n\n'+self.result.text())
         else:
             self.bubble('I don’t recognise that command. Type “help” to see the shortcuts, or enable local AI in Settings for conversation.')
         self.refresh()
@@ -459,6 +556,13 @@ class Panel(QWidget):
         self.auto_updates=checkbox('Check GitHub daily',self.db.get('daily_updates','1')=='1')
         self.auto_updates.toggled.connect(lambda on:self.option('daily_updates',on))
         opt.addWidget(self.auto_updates)
+        opt.addWidget(label('CHARACTER','tag'))
+        for n,cap,choices in [('avatar','Companion',['Nipun Jr.','Pip · red panda']),('hair','Hair',['Swept','Short','Wavy']),('beard','Facial hair',['Clean shaven','Moustache','Short beard'])]:
+            field=QComboBox()
+            field.addItems(choices)
+            field.setCurrentIndex(int(self.db.get(n,'0')))
+            field.currentIndexChanged.connect(lambda value,key=n:self.pet.change_look(key,value))
+            line(opt,label(cap),None,field)
         opt.addWidget(label('LOCAL AI','tag'))
         self.result=label('Checking Ollama…','fine',True)
         opt.addWidget(self.result)
@@ -479,7 +583,7 @@ class Panel(QWidget):
         opt.addWidget(self.download)
         opt.addWidget(button('Get Ollama for Windows ↗',lambda:web('https://ollama.com/download/windows'),'flat'))
         opt.addWidget(label('MAKE IT YOURS','tag'))
-        self.pname=QLineEdit(self.db.get('pet','Pip'))
+        self.pname=QLineEdit(self.db.get('pet','Nipun Jr'))
         self.owner=QLineEdit(self.db.get('owner','friend'))
         for w in (self.pname,self.owner): w.setMaxLength(18)
         line(opt,label('Pet name'),self.pname)
@@ -567,7 +671,7 @@ class Panel(QWidget):
             self.auto.blockSignals(False)
             QMessageBox.warning(self,'Windows','Windows did not allow Pip to change the sign-in setting.')
     def save_profile(self):
-        self.db.set('pet',self.pname.text().strip() or 'Pip')
+        self.db.set('pet',self.pname.text().strip() or 'Nipun Jr')
         self.db.set('owner',self.owner.text().strip() or 'friend')
         self.db.set('about',self.about.toPlainText().strip()[:900])
         self.tab(0)
@@ -610,6 +714,8 @@ class Panel(QWidget):
                 self.history.extend([('user',self.last_question),('assistant',job.answer)])
                 self.history=self.history[-6:]
             self.bubble(job.error or job.answer)
+            if not job.error and any(k in job.answer.lower() for k in ['remind','scheduled','alarm','notify you']):
+                self.bubble('AI text cannot schedule alerts. Use Remind me, then check the saved time in List.')
             if not self.isVisible(): self.pet.unread=True
         for w in (self.picker,self.try_model,self.ai): w.setEnabled(bool(self.selected))
         self.download.setEnabled(SMALL not in self.models)
@@ -682,9 +788,10 @@ class Pet(QWidget):
         if screen is None: p=r.bottomRight()-QPoint(self.width()+24,self.height()+22)
         fit(self,p,screen or QApplication.primaryScreen())
         self.anchor=self.x()
+        self.look=tuple(int(db.get(n,'0')) for n in ('avatar','hair','beard'))
         self.panel=Panel(self)
         self.alert=Alert(self)
-        self.tray=QSystemTrayIcon(icon(),self)
+        self.tray=QSystemTrayIcon(icon(*self.look),self)
         self.tray.setToolTip('Nipun Jr. • Desktop companion')
         self.menu=QMenu()
         self.menu.addAction('Chat',lambda:self.open_panel(0))
@@ -712,6 +819,14 @@ class Pet(QWidget):
             self.open_panel(0)
             db.set('welcomed','yes')
         self.sync_alert()
+    def change_look(self,key,value):
+        self.db.set(key,value)
+        self.look=tuple(int(self.db.get(n,'0')) for n in ('avatar','hair','beard'))
+        face=icon(*self.look)
+        self.panel.face.setPixmap(face.pixmap(50,48))
+        self.tray.setIcon(face)
+        self.pet_me()
+        self.update()
     def tray_click(self,why):
         if why==QSystemTrayIcon.Trigger: self.open_panel(0)
     def ensure_visible(self):
@@ -755,6 +870,13 @@ class Pet(QWidget):
             self.pet_me()
     def second(self):
         self.sync_alert()
+        marker=BASE/'show.request'
+        if marker.exists():
+            try: marker.unlink()
+            except OSError: pass
+            else:
+                self.ensure_visible()
+                self.open_panel(0)
         self.panel.update_status()
         if self.focus and time.time()>=self.focus: self.focus=None
     def open_panel(self,i=0):
@@ -827,7 +949,7 @@ class Pet(QWidget):
               'walk' if self.goal is not None else 'sleep' if now-self.touched>70 and not self.panel.isVisible() else 'idle')
         p=QPainter(self)
         p.scale(self.width()/160,self.height()/154)
-        draw(p,now-self.start,mood,clamp(pos.x()),clamp(pos.y()))
+        draw(p,now-self.start,mood,clamp(pos.x()),clamp(pos.y()),*self.look)
         if self.unread:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor('#6552BD'))
@@ -863,7 +985,10 @@ def main():
     lock=QLockFile(str(BASE/'instance.lock'))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        QMessageBox.information(None,'Nipun Jr.','The pet is already running. To reinstall, right-click the red panda and choose Quit.')
+        if '--install' not in sys.argv:
+            (BASE/'show.request').touch()
+            return 0
+        QMessageBox.information(None,'Nipun Jr.','The companion is already running. Right-click it and choose Quit before reinstalling.')
         return 1
     if '--install' in sys.argv:
         try:
@@ -880,6 +1005,10 @@ def main():
     db=Store(BASE/'pip.sqlite3')
     pet=Pet(db)
     pet.panel.scan()
+    if db.get('intro13')!='seen' and '--login' not in sys.argv:
+        db.set('intro13','seen')
+        pet.open_panel(0)
+        pet.panel.bubble('Look for the saved time in List. If an old task needs an alert, click Remind beside it.')
     if PROGRAM==BASE/'app'/updates.APP: QTimer.singleShot(4500,pet.panel,pet.panel.check_daily)
     code=app.exec()
     db.db.close()

@@ -1,6 +1,6 @@
 # Nipun Jr.
 
-A Windows desktop companion with an animated red panda called Pip. Drag Pip to a corner of your screen, click to chat, or right-click for the menu. Notes, tasks, reminders and focus timers work offline. Local AI chat is optional.
+A Windows desktop companion with two animated characters, Junior and Pip the red panda. Drag your companion to a corner of your screen, click to chat, or right-click for the menu. Notes, tasks, reminders and focus timers work offline. Local AI chat is optional.
 
 **[Download Nipun Jr. for Windows x64](https://github.com/NIPUNGARG1608/nipun_jr/raw/refs/heads/main/downloads/Nipun-Jr-Windows.zip)** · [Setup and commands](GUIDE.txt) · [Version and checksums](downloads/version.json)
 
@@ -11,6 +11,12 @@ A Windows desktop companion with an animated red panda called Pip. Drag Pip to a
 3. Open **Nipun Jr** from the Start menu. In **Settings**, choose your names, choose whether to start at sign-in and check your local models.
 
 The unsigned installer uses 64-bit Python 3.10–3.14 and installs PySide6 Essentials into a separate environment. It offers Python 3.12 through Windows Package Manager if needed. Internet access is required for missing dependencies. Follow your device’s software policies. The program uses the original Pip data folder to keep existing profiles and notes. After installation you can delete the downloaded ZIP and extracted folder.
+
+## What changed in 1.3
+
+Already running 1.2? Open **Settings → Check for updates → Update and restart**. You can keep the existing installation. Reopen **Nipun Jr** from Start to bring a hidden companion back. Under **Settings → Character**, pick Junior or the panda, a hairstyle and facial hair. Junior is an original cartoon character.
+
+To set an alert without a chat model, click **Remind me** or type “Hey Junior, can you remind me about my class tomorrow at 7 pm?” in Chat or List. When the time is unclear, pick the date and time and press **Save reminder**. Check the saved time and ID in the reply and the reminder under **List**. If a previous entry is an untimed task, click **Remind** beside it to add a separate alert. AI chat cannot create alerts by itself.
 
 ## Try it
 

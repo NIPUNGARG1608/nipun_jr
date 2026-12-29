@@ -1,7 +1,10 @@
-NIPUN JR.   |   Pip the desktop red panda
-Windows 10 / 11, x64 · version 1.2.0
+NIPUN JR.   |   Junior and Pip
+Windows 10 / 11, x64 · version 1.3.0
 
 IF YOU ARE UPGRADING
+
+For version 1.2 or later use Settings > Check for updates > Update and
+restart. The following instructions cover a manual install.
 
 Right-click the existing pet and choose Quit before running the new launcher.
 The launcher updates the same app folder. Your settings, notes and reminders
@@ -37,6 +40,13 @@ for downloads. Updates use the public NIPUNGARG1608/nipun_jr repository.
 The installer and updates are unsigned. Only install if you trust this repo.
 
 DAILY USE
+
+Junior is the default avatar. Choose another look in Settings > Character.
+If hidden, open Nipun Jr from Start again. Select Remind me and enter the
+message and time, then click Save reminder. Check the time and ID in Chat
+or see List. If an older task has no alert, click Remind next to that task.
+A vague request such as “remind me about class later” opens the picker.
+You do not need Ollama for any of these steps.
 
 Drag Pip by the body. Click to talk. Right-click for a head scratch, the
 settings menu, centring, hiding or quitting. Click the tray icon to bring
