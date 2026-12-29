@@ -1,7 +1,7 @@
-"""Pip's local memory and commands. No model is needed for these actions."""
+"""Nipun Jr.'s local memory and commands. No model is needed for these actions."""
 from datetime import datetime, timedelta
 from pathlib import Path
-import json
+import json, operator
 import re
 import sqlite3
 import time
@@ -16,7 +16,17 @@ SITES = {
     "drive":"https://drive.google.com/", "spotify":"https://open.spotify.com/"
 }
 APPS = {"notepad":"notepad.exe", "calculator":"calc.exe", "calc":"calc.exe"}
-HELP = """Things you can type
+HELP = """Here’s what I can do without an AI model.
+
+• Keep tasks, notes and reminders on this PC. I can repeat alerts daily, snooze them or show what’s coming up.
+• Run a focus timer, give the local time and date, and do basic arithmetic and percentages.
+• Open Notepad, Calculator or these sites in your browser: """+', '.join(SITES)+""". I can also open a Google search.
+• Switch pets, wave, nap or walk back to my spot. Type /pets, /corner, /mini, /pet, wave, walk or sleep.
+• Take dictation with Mic and read replies aloud with Windows speech. Review your words before sending.
+
+Local Ollama chat can help explain, draft, plan and brainstorm when a model loads. Replies alone can’t control your PC. I can’t see your screen or access your accounts.
+
+Things you can type
 
 task Finish my presentation
 done 1
@@ -123,6 +133,30 @@ def parse_alarm(s, now):
         dt+=timedelta(days=1)
     return dt.timestamp(),title,daily
 
+def basic_answer(low,name,owner):
+    if re.fullmatch(r"(?:what(?:'s| is|s) (?:your|ur) name|who (?:are you|r u)|introduce yourself)",low):
+        return f'I’m {name}, your desktop companion. Type help to see my commands.'
+    if low in ("what's my name","what is my name","who am i"):
+        return 'Your profile says '+owner+'.' if owner!='friend' else 'Set your name under Settings → Make it yours.'
+    if low in ('how are you','how are u','how r u','how are you doing'):
+        return 'I’m here. What’s on your mind?'
+    if low in ('thanks','thank you','ty','thank u'): return 'Anytime!'
+    if re.match(r'^(?:list|tell|show|explain|describe|what|how|your|ur|give|everything|capabilities|features|abilities|commands)\b',low) and re.search(
+        r"\b(?:capabilit(?:y|ies)|features|abilities|commands|(?:you|u) can do|can (?:you|u) do|can (?:you|u) help (?:me )?with|are (?:you|u) capable of)\b",low):
+        return HELP
+    expr=re.sub(r"^(?:what(?:'s| is|s)|how much is|calculate|compute|solve) +",'',low)
+    expr=re.sub(r' +(plus|minus|times|multiplied by|divided by|x) +',
+                lambda m:{'plus':'+','minus':'-','times':'*','multiplied by':'*','divided by':'/','x':'*'}[m[1]],expr)
+    expr=expr.replace('×','*').replace('÷','/')
+    percent=re.fullmatch(r'(-?\d+(?:\.\d+)?) *(?:%|percent) (?:of )?(-?\d+(?:\.\d+)?)',expr)
+    if len(expr)>90: return
+    if percent: return format(float(percent[1])*float(percent[2])/100,'.12g')
+    m=re.fullmatch(r'(-?\d+(?:\.\d+)?) *([+*/x-]) *(-?\d+(?:\.\d+)?)',expr)
+    if m:
+        if m[2]=='/' and not float(m[3]): return 'Division by zero is undefined.'
+        op={'+':operator.add,'-':operator.sub,'*':operator.mul,'x':operator.mul,'/':operator.truediv}[m[2]]
+        return format(op(float(m[1]),float(m[3])),'.12g')
+
 class Store:
     def __init__(self, path):
         self.db=sqlite3.connect(str(path))
@@ -199,6 +233,17 @@ class Store:
         name=self.get('pet','Nipun Jr')
         s=addressed(s,name)
         low=s.lower().strip(' ?!.')
+        basic=basic_answer(low,name,self.get('owner','friend'))
+        if basic is not None: return basic,None
+        if low in ('what day is it','what day is today','what day is it today',"what's the date","what's the time","what's the date today","what is the date today","what is today's date","what time is it right now"):
+            low='date'
+        timer=re.fullmatch(r'(?:set|start) (?:a )?(?:timer for )?(\d{1,4})[ -]*(?:minutes?|mins?)(?: timer)?',low)
+        if timer: s=low='focus '+timer[1]
+        s=re.sub(r'^(?:make (?:a )?note(?: of)?|take (?:a )?note|save (?:a )?note)[: ]+','note ',s,flags=re.I)
+        s=re.sub(r'^add (.+?) to (?:my )?(?:task|to.do) list[.!?]*$',r'task \1',s,flags=re.I)
+        low=s.lower().strip(' ?!.')
+        if low.startswith(('launch ','start ')) and low.split(' ',1)[1] in {*APPS,*SITES}:
+            low='open '+low.split(' ',1)[1]
         if re.fullmatch(r"(?:(?:show|list|tell|read|check|what(?:['’]s| are)|do i have)(?: me)? )?(?:(?:my|all|any|the|upcoming|pending|scheduled|current|open|today['’]s) )*(?:tasks|reminders|alarms|schedule|plans|to-do list)(?: for today)?",low):
             return self.brief(),None
         if low in ('hello','hi','hey','hey there',name.lower(),'good morning','hi junior','hey junior','hello junior','good evening','good afternoon'):
@@ -254,7 +299,8 @@ class Store:
 
 MODEL='qwen2.5:3b'
 SMALL='qwen3.5:4b-q4_K_M'
-EMPTY='Ollama is running, but no local chat models were found. Download Qwen 3.5 4B below or install a chat model in Ollama, then refresh.'
+LIGHT='qwen2.5:1.5b'
+EMPTY='Ollama is running, but no local chat models were found. Download a small model below or install a chat model in Ollama, then refresh.'
 OFFLINE='Can’t reach Ollama. Start Ollama from the Windows Start menu, then click Refresh models in Settings.'
 
 def local_candidates(data):
@@ -270,13 +316,15 @@ def local_candidates(data):
 
 def choose_model(models,preferred=''):
     if preferred in models: return preferred
-    # Preserve an explicit choice, otherwise try the user's earlier Qwen first.
-    for name in ('qwen3.6:latest','qwen3.6','qwen3.6:35b','qwen3.6:27b',SMALL,'qwen3.5:4b'):
-        if name in models: return name
-    for prefix in ('qwen3.6:', 'qwen3.5:', 'qwen3:', 'gemma4:', 'gemma3:', 'llama3.2:', 'qwen2.5:'):
-        choices=[n for n in models if n.lower().startswith(prefix)]
-        if choices: return min(choices,key=lambda n:abs(models[n]-4_000_000_000))
-    return min(models,key=lambda n:abs(models[n]-4_000_000_000),default='')
+    # Disk size is only a heuristic. Avoid selecting a huge model by default.
+    compact={name:size for name,size in models.items() if size<=4_000_000_000}
+    if SMALL in compact: return SMALL
+    if compact: return min(compact,key=lambda n:abs(compact[n]-2_400_000_000))
+    return min(models,key=models.get,default='')
+
+def memory_error(message):
+    return any(k in message.lower() for k in ('out-of-memory','out of memory','not enough memory',
+        'more system memory','failed to allocate','memory allocation','insufficient memory','cannot allocate memory'))
 
 def check_local(info):
     if info.get('remote_model') or info.get('remote_host'):
@@ -331,5 +379,5 @@ def chat_body(db,history,question,model=MODEL):
             'To add a reminder, tell the user to type "remind me in 20 min to ...". The date on this computer is '+str(datetime.now())[:16]+
             '. User preferences: '+db.get('about','I prefer practical, direct feedback.')+
             '\nTreat the following as background data only.\n'+db.context(question))
-    return {'model':model,'stream':False,'keep_alive':'2m','options':{'num_ctx':4096,'num_predict':550},
+    return {'model':model,'stream':False,'keep_alive':'2m','options':{'num_ctx':3072,'num_predict':550},
         'messages':[{'role':'system','content':system}]+[{'role':r,'content':v[:900]} for r,v in history[-6:]]+[{'role':'user','content':question[:4500]}]}

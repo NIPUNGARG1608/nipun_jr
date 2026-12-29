@@ -1,7 +1,9 @@
-"""Pip desktop companion. Run with Python 3.10+ and PySide6 Essentials."""
+"""Nipun Jr. desktop companion. Run with Python 3.10+ and PySide6 Essentials."""
 import sys, os, time, random, math, subprocess, traceback, socket
 from pathlib import Path
-import sqlite3
+import sqlite3, zipfile, struct, io, base64
+from PySide6.QtCore import QRectF,QProcess,QAbstractNativeEventFilter
+from PySide6.QtGui import QPixmap,QIcon
 import updates
 PROGRAM=Path(__file__).resolve().parent
 
@@ -25,7 +27,7 @@ if (__name__=='__main__' and PROGRAM==BASE/'app'/updates.APP
 
 from PySide6.QtWidgets import QDateTimeEdit
 from PySide6.QtCore import QDateTime
-from core import addressed, reminder_request
+from core import addressed, reminder_request, LIGHT, memory_error
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QPushButton,QFrame,QVBoxLayout,QHBoxLayout,
     QMenu,QSystemTrayIcon,QStackedWidget,QScrollArea,QLineEdit,QCheckBox,QMessageBox,QPlainTextEdit,
     QComboBox,QDialog,QFileDialog)
@@ -131,6 +133,259 @@ def checkbox(text,checked):
     c=QCheckBox(text)
     c.setChecked(checked)
     return c
+
+
+LOOKS=['Junior · cartoon','Pip · red panda','My look']
+MOODS=('idle','joy','focus','sleep','busy','walk')
+PACK_LIMIT=12*1024*1024
+
+def read_look(path):
+    """Read only bounded PNG sheets, never extract a downloaded archive."""
+    with open(path,'rb') as f: data=f.read(PACK_LIMIT+1)
+    if len(data)>PACK_LIMIT: raise ValueError('Too large')
+    frames=[]
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if sorted(z.namelist()) not in (['poses.png'],['motion.png','poses.png']):
+            raise ValueError('Expected a look pack')
+        for name in ('poses.png','motion.png'):
+            if name not in z.namelist(): continue
+            info=z.getinfo(name)
+            if info.file_size>PACK_LIMIT or info.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+                raise ValueError('Unsupported image')
+            raw=z.read(info)
+            pm=QPixmap()
+            if (raw[:8]!=b'\x89PNG\r\n\x1a\n' or raw[12:16]!=b'IHDR'
+                or raw[16:24]!=struct.pack('>II',1536,1024)
+                or not pm.loadFromData(raw,'PNG') or not pm.hasAlphaChannel()):
+                raise ValueError('Expected a transparent 1536 × 1024 PNG')
+            frames.append(pm)
+    return data,frames
+
+def default_name(idx):
+    return 'Pip' if idx==1 else 'Nipun Jr'
+
+def reduced_motion():
+    if WIN:
+        import ctypes
+        on=ctypes.c_int(1)
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042,0,ctypes.byref(on),0):
+            return not on.value
+    return False
+
+class Shortcuts(QAbstractNativeEventFilter):
+    """Thread-level Windows hotkeys, active only during this session."""
+    def __init__(self,pet):
+        super().__init__()
+        self.bindings={}
+        if not WIN: return
+        import ctypes
+        self.api=ctypes.windll.user32
+        for ident,key,callback in [(1441,'J',pet.quick_chat),(1442,'P',pet.toggle_visible)]:
+            if self.api.RegisterHotKey(None,ident,0x4003,ord(key)):
+                self.bindings[ident]=callback
+            else:
+                pet.panel.bubble('Ctrl + Alt + '+key+' is unavailable. Use the tray menu instead.')
+        QApplication.instance().installNativeEventFilter(self)
+    def nativeEventFilter(self,kind,message):
+        if kind==b'windows_dispatcher_MSG':
+            import ctypes.wintypes
+            msg=ctypes.wintypes.MSG.from_address(int(message))
+            if msg.message==0x0312 and msg.wParam in self.bindings:
+                QTimer.singleShot(0,self.bindings[msg.wParam])
+                return True,0
+        return False,0
+    def release(self):
+        if WIN:
+            QApplication.instance().removeNativeEventFilter(self)
+            for ident in self.bindings: self.api.UnregisterHotKey(None,ident)
+
+class Pocket(QWidget):
+    """Compact controls. Hover never grabs focus or reveals private list text."""
+    def __init__(self,pet):
+        super().__init__(pet,FLAGS)
+        self.pet=pet
+        self.mode=''
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        card=QFrame()
+        card.setObjectName('card')
+        layout.addWidget(card)
+        v=QVBoxLayout(card)
+        v.setContentsMargins(10,8,10,8)
+        self.ask=button('Quick chat',pet.quick_chat,'flat')
+        self.activity=button('Activity',lambda:self.present('activity'),'flat')
+        self.more=button('Open',lambda:pet.open_panel(1 if self.mode=='activity' else 0),'flat')
+        self.dismiss=button('×',self.hide,'flat','Close · Esc')
+        line(v,self.ask,self.activity,self.more,self.dismiss)
+        self.status=label('','title')
+        self.body=label('','',True)
+        self.body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.body.setMaximumHeight(146)
+        v.addWidget(self.status)
+        v.addWidget(self.body)
+        self.editor=QWidget()
+        form=QHBoxLayout(self.editor)
+        form.setContentsMargins(0,0,0,0)
+        self.entry=QLineEdit()
+        self.entry.setMaxLength(4500)
+        self.entry.setPlaceholderText('Ask or add a reminder…')
+        self.entry.returnPressed.connect(self.submit)
+        form.addWidget(self.entry)
+        form.addWidget(pet.voice.button(self.entry))
+        form.addWidget(button('↑',self.submit,'primary','Send'))
+        v.addWidget(self.editor)
+    def hideEvent(self,e):
+        if self.pet.voice.target is self.entry: self.pet.voice.stop()
+        super().hideEvent(e)
+    def keyPressEvent(self,e):
+        if e.key()==Qt.Key_Escape: self.hide()
+        else: super().keyPressEvent(e)
+    def submit(self):
+        s=self.entry.text().strip()
+        if not s: return
+        self.entry.clear()
+        self.pet.panel.submit(s)
+        if self.isVisible(): self.refresh()
+    def present(self,mode):
+        self.mode=mode
+        self.pet.show()
+        self.pet.goal=None
+        if mode!='chat' and self.pet.voice.target is self.entry: self.pet.voice.stop()
+        hover=mode=='hover'
+        self.setFixedWidth(284 if hover else 332)
+        self.editor.setVisible(mode=='chat')
+        self.status.setVisible(not hover)
+        self.dismiss.setVisible(not hover)
+        self.ask.setEnabled(mode!='chat')
+        self.activity.setEnabled(mode!='activity')
+        self.more.setText('List' if mode=='activity' else 'Open')
+        self.refresh()
+        self.show()
+        self.raise_()
+        if not hover:
+            self.activateWindow()
+            if mode=='chat': self.entry.setFocus()
+    def refresh(self):
+        pet=self.pet
+        state=pet.state()
+        self.status.setText(pet.db.get('pet')+'   ·   '+state)
+        self.activity.setText(state if self.mode=='hover' and state!='Idle' else 'Activity')
+        text=''
+        if self.mode=='activity':
+            text=pet.db.brief()
+            if pet.focus:
+                text='Focus  %02d:%02d\n'%divmod(max(0,math.ceil(pet.focus-time.time())),60)+text
+        elif self.mode=='chat':
+            text=pet.panel.latest
+        if self.mode=='chat' and pet.panel.worker and pet.panel.worker.route=='chat':
+            text='Thinking…'
+        self.body.setText(text[:190]+('…' if len(text)>190 else ''))
+        self.body.setVisible(bool(text))
+        self.body.setToolTip('Open the full panel to see more.')
+        self.adjustSize()
+        y=pet.y()-self.height()+2
+        if y<pet.screen().availableGeometry().top(): y=pet.y()+pet.height()-2
+        fit(self,QPoint(pet.geometry().center().x()-self.width()//2,y),pet.screen())
+
+# Fixed commands only. Text for speech is data on stdin, never a shell argument.
+LISTEN="""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$choices = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+$info = $choices | Where-Object { $_.Culture.Name -eq (Get-Culture).Name } | Select-Object -First 1
+if (!$info) { $info = $choices | Where-Object { $_.Culture.Name -like 'en-*' } | Select-Object -First 1 }
+if (!$info) { $info = $choices | Select-Object -First 1 }
+if (!$info) { exit 3 }
+$r = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
+try {
+    $r.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
+    $r.SetInputToDefaultAudioDevice()
+    [Console]::WriteLine('READY')
+    [Console]::Out.Flush()
+    $result = $r.Recognize([TimeSpan]::FromSeconds(9))
+    if ($result) { [Console]::WriteLine($result.Text) }
+} finally { $r.Dispose() }
+"""
+SPEAK="""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$v = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+try {
+    $v.SetOutputToDefaultAudioDevice()
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+    $v.Speak($text)
+} finally { $v.Dispose() }
+"""
+
+class Voice:
+    def __init__(self,pet):
+        self.pet=pet
+        self.proc=None
+        self.buttons=[]
+        self.target=None
+    def button(self,target):
+        b=button('Mic',lambda:self.listen(target),'','Dictate one message · review before sending')
+        self.buttons.append(b)
+        return b
+    def show(self,text):
+        for b in self.buttons: b.setText(text)
+    def stop(self):
+        proc,self.proc=self.proc,None
+        self.target=None
+        self.show('Mic')
+        if proc:
+            proc.kill()
+            proc.waitForFinished(1000)
+            proc.deleteLater()
+    def listen(self,target):
+        if self.proc:
+            self.stop()
+            return
+        self.target=target
+        self.run(LISTEN)
+    def speak(self,text):
+        if not text.strip() or self.target is not None: return
+        self.stop()
+        self.run(SPEAK,text[:650])
+    def run(self,script,text=''):
+        proc=self.proc=QProcess(self.pet)
+        self.output=b''
+        self.show('Stop' if text else 'Wait…')
+        proc.readyReadStandardOutput.connect(lambda:self.read(proc))
+        proc.finished.connect(lambda code,status:self.done(proc,code))
+        proc.errorOccurred.connect(lambda error:self.done(proc,1) if error==QProcess.FailedToStart else None)
+        QTimer.singleShot(90000 if text else 25000,proc,lambda:self.done(proc,1) if self.proc is proc else None)
+        if not WIN:
+            self.done(proc,1)
+            return
+        exe=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+        proc.start(str(exe),['-NoProfile','-NonInteractive','-WindowStyle','Hidden','-Command',script])
+        if text: proc.write(base64.b64encode(text.encode('utf8')))
+        proc.closeWriteChannel()
+    def read(self,proc):
+        if proc is not self.proc: return
+        self.output+=bytes(proc.readAllStandardOutput())
+        if self.target is not None and b'READY' in self.output: self.show('Stop')
+    def done(self,proc,code):
+        if self.proc is not proc: return
+        self.read(proc)
+        target=self.target
+        msg=self.output.decode('utf-8-sig','replace').partition('READY')[2].strip()
+        self.stop()
+        if target is not None:
+            if not code and msg:
+                if isinstance(target,QLineEdit): target.insert(msg)
+                else: target.insertPlainText(msg)
+                target.setFocus()
+            else:
+                QMessageBox.information(target.window(),'Voice input',
+                    'Check your microphone permissions and installed Windows speech language. You can also click in the text field and press Win + H for Windows online dictation.' if code else 'I didn’t hear a phrase. Tap Mic and speak after it says Stop.')
+        elif code:
+            self.pet.panel.read_aloud.setChecked(False)
+            QMessageBox.information(self.pet,'Speech','Spoken replies are off. Check your Windows voice and speaker settings.')
 
 class Worker(QThread):
     progress=Signal(str)
@@ -253,7 +508,7 @@ class Panel(QWidget):
         v.setContentsMargins(18,16,18,16)
         v.setSpacing(11)
         self.face=label('')
-        self.face.setPixmap(icon(*self.pet.look).pixmap(50,48))
+        self.face.setPixmap(self.pet.face_icon().pixmap(48,48))
         self.title=label('','name')
         self.status=label('','fine')
         self.head=QWidget()
@@ -262,7 +517,14 @@ class Panel(QWidget):
         h.setSpacing(0)
         h.addWidget(self.title)
         h.addWidget(self.status)
-        line(v,self.face,self.head,None,button('×',self.hide,'flat','Close panel · Esc')).itemAt(3).widget().setStyleSheet('font-size:24px;')
+        self.head.setMaximumWidth(185)
+        self.petmenu=QMenu('Pets',self)
+        self.switcher=QPushButton('Pets  ')
+        self.switcher.setMenu(self.petmenu)
+        close=button('×',self.hide,'flat','Close panel · Esc')
+        close.setStyleSheet('font-size:24px;')
+        line(v,self.face,self.head,None,self.switcher,close)
+        self.latest=''
         self.tabs=[]
         nav=QHBoxLayout()
         nav.setSpacing(5)
@@ -311,6 +573,7 @@ class Panel(QWidget):
         self.entry.setToolTip('Enter to send · Shift + Enter for a new line')
         self.entry.sent.connect(self.send)
         e.addWidget(self.entry)
+        e.addWidget(pet.voice.button(self.entry))
         send=button('↑',self.send,'primary','Send')
         send.setFixedSize(46,46)
         send.setStyleSheet('font-size:21px;')
@@ -328,6 +591,33 @@ class Panel(QWidget):
     def mouseReleaseEvent(self,e): self.drag=None
     def keyPressEvent(self,e):
         if e.key()==Qt.Key_Escape: self.hide()
+    def sync_looks(self):
+        menu=self.petmenu
+        menu.clear()
+        available=LOOKS if self.pet.sheets else LOOKS[:2]
+        box=self.appearance['avatar']
+        box.blockSignals(True)
+        box.clear()
+        box.addItems(available)
+        box.setCurrentIndex(self.pet.look[0])
+        box.blockSignals(False)
+        for i,caption in enumerate(available):
+            act=menu.addAction(caption)
+            act.setCheckable(True)
+            act.setChecked(i==self.pet.look[0] and not self.pet.mini)
+            act.triggered.connect(lambda checked=False,n=i:self.pet.change_look('avatar',n))
+        menu.addSeparator()
+        self.mini_action=menu.addAction('Mini · controls only')
+        self.mini_action.setCheckable(True)
+        self.mini_action.setChecked(self.pet.mini)
+        self.mini_action.triggered.connect(self.pet.set_mini)
+        menu.addAction('Import look…',self.pet.import_look)
+        self.appearance['hair'].setEnabled(self.pet.look[0]==0)
+        self.appearance['beard'].setEnabled(self.pet.look[0]==0)
+        self.outfit.setEnabled(self.pet.look[0]==2)
+    def hideEvent(self,event):
+        if self.pet.voice.target is self.entry: self.pet.voice.stop()
+        super().hideEvent(event)
     def welcome(self):
         self.bubble('Hey '+self.db.get('owner','friend')+'! I’m '+self.db.get('pet','Nipun Jr')+'. Drag me anywhere. Click me when you need a hand.')
         if self.db.items('task') or self.db.items('alarm'):
@@ -336,6 +626,7 @@ class Panel(QWidget):
         self.bubble('Try “remind me in 30 seconds to stretch”, or tap Remind me and choose a time.')
         if not self.ai.isChecked(): self.bubble('My commands work offline. For free-form chat, enable local AI in Settings.')
     def bubble(self,s,mine=False):
+        if not mine: self.latest=s
         w=label(s,'me' if mine else 'them',True)
         w.setTextInteractionFlags(Qt.TextSelectableByMouse)
         w.ensurePolished()
@@ -344,11 +635,14 @@ class Panel(QWidget):
         w.setFixedHeight(max(w.heightForWidth(width),45))
         self.talk.addWidget(w,0,Qt.AlignRight if mine else Qt.AlignLeft)
         if self.talk.count()>80: self.talk.takeAt(0).widget().deleteLater()
-        self.bottom()
+        if w.height()>self.chats.viewport().height() and not mine:
+            QTimer.singleShot(48,w,lambda:self.chats.verticalScrollBar().setValue(w.y()))
+        else: self.bottom()
     def bottom(self):
         bar=self.chats.verticalScrollBar()
         QTimer.singleShot(40,bar,lambda:bar.setValue(bar.maximum()))
     def tab(self,i):
+        if i==3 and self.pet.voice.target is self.entry: self.pet.voice.stop()
         self.stack.setCurrentIndex(i)
         for j,b in enumerate(self.tabs): b.setChecked(i==j)
         self.quick.setVisible(i==0)
@@ -358,7 +652,7 @@ class Panel(QWidget):
         self.refresh()
         if i!=3: self.entry.setFocus()
     def refresh(self):
-        self.title.setText(self.db.get('pet','Nipun Jr')[:14])
+        self.title.setText(self.title.fontMetrics().elidedText(self.db.get('pet','Nipun Jr'),Qt.ElideRight,176))
         self.alarm_count=len(self.db.items('alarm'))
         self.pet.check_focus()
         self.update_status()
@@ -399,15 +693,16 @@ class Panel(QWidget):
                 v.addWidget(box)
     def update_status(self):
         self.tabs[1].setText('List'+(' · '+str(self.alarm_count) if getattr(self,'alarm_count',0) else ''))
-        if self.worker: value={'pull':'Downloading…','scan':'Checking Ollama…'}.get(self.worker.route,'Thinking…')
+        if self.pet.blocked: value='Check Local AI in Settings'
+        elif self.worker: value={'pull':'Downloading…','scan':'Checking Ollama…'}.get(self.worker.route,'Thinking…')
         elif self.pet.focus:
             left=max(0,math.ceil(self.pet.focus-time.time()))
             value='Focus   %02d:%02d'%divmod(left,60)
         elif self.ai.isChecked() and self.selected: value='Local  ·  '+self.selected[:25]
         else: value='Offline commands'
-        self.status.setText(value)
+        self.status.setText(self.status.fontMetrics().elidedText(value,Qt.ElideRight,176))
     def remove(self,idx):
-        if QMessageBox.question(self,'Remove','Remove this item from Pip?')==QMessageBox.Yes:
+        if QMessageBox.question(self,'Remove','Remove this item?')==QMessageBox.Yes:
             self.db.delete(idx)
             self.refresh()
             self.pet.sync_alert()
@@ -459,6 +754,7 @@ class Panel(QWidget):
             self.entry.setPlainText(s)
             QMessageBox.information(self,'Long message','Keep messages under 4,500 characters.')
             return
+        if i==0 and self.pet.pet_command(s): return
         try: answer,action=self.db.command(s)
         except sqlite3.Error:
             self.entry.setPlainText(s)
@@ -466,6 +762,7 @@ class Panel(QWidget):
             self.tab(0)
             return
         if action and action[0]=='pick':
+            if not self.isVisible(): self.pet.open_panel()
             self.tab(0)
             self.bubble(s,True)
             self.pick_reminder(action[1])
@@ -486,7 +783,8 @@ class Panel(QWidget):
             except OSError: answer='I couldn’t open that here.'
         if answer is not None:
             self.bubble(answer)
-            self.pet.pet_me()
+            if self.read_aloud.isChecked(): self.pet.voice.speak(answer)
+            if answer.startswith('Done.'): self.pet.pet_me()
         elif self.worker:
             self.bubble('I’m still busy. Please resend that once I’m done.')
         elif self.ai.isChecked() and self.selected:
@@ -514,7 +812,7 @@ class Panel(QWidget):
         job.deleteLater()
         for b in (self.check_btn,self.install_btn,self.revert_btn): b.setEnabled(True)
         if job.error:
-            self.update_msg.setText('Update unavailable. Pip can still work offline. '+job.error)
+            self.update_msg.setText('Update unavailable. Offline commands still work. '+job.error)
         elif job.payload is not None:
             self.apply_build(job.payload,job.info['version'])
         else:
@@ -571,12 +869,27 @@ class Panel(QWidget):
         self.auto_updates.toggled.connect(lambda on:self.option('daily_updates',on))
         opt.addWidget(self.auto_updates)
         opt.addWidget(label('CHARACTER','tag'))
-        for n,cap,choices in [('avatar','Companion',['Nipun Jr.','Pip · red panda']),('hair','Hair',['Swept','Short','Wavy']),('beard','Facial hair',['Clean shaven','Moustache','Short beard'])]:
+        self.appearance={}
+        for n,cap,choices in [('avatar','Companion',LOOKS),('hair','Hair',['Swept','Short','Wavy']),('beard','Facial hair',['Clean shaven','Moustache','Short beard'])]:
             field=QComboBox()
+            self.appearance[n]=field
             field.addItems(choices)
             field.setCurrentIndex(int(self.db.get(n,'0')))
             field.currentIndexChanged.connect(lambda value,key=n:self.pet.change_look(key,value))
             line(opt,label(cap),None,field)
+        self.outfit=QComboBox()
+        self.outfit.addItems(['Automatic','Everyday','Celebrate','Focus','Sleep','Work','Walk'])
+        self.outfit.setCurrentIndex(self.pet.outfit)
+        self.outfit.currentIndexChanged.connect(self.pet.change_outfit)
+        line(opt,label('My look · pose'),None,self.outfit)
+        self.sync_looks()
+        line(opt,button('Import look…',self.pet.import_look),button('Move to corner',self.pet.corner))
+        opt.addWidget(label('Hair and facial hair apply to the built-in Junior. My look uses the artwork in your private ZIP.','fine',True))
+        opt.addWidget(label('VOICE','tag'))
+        self.read_aloud=checkbox('Speak replies aloud',self.db.get('speak')=='1')
+        self.read_aloud.toggled.connect(lambda on:self.option('speak',on))
+        opt.addWidget(self.read_aloud)
+        opt.addWidget(label('Tap Mic, speak when it says Stop, then review and send. Uses Windows speech. Ctrl + Alt + J opens Quick chat. Ctrl + Alt + P hides or shows the pet.','fine',True))
         opt.addWidget(label('LOCAL AI','tag'))
         self.result=label('Checking Ollama…','fine',True)
         opt.addWidget(self.result)
@@ -594,6 +907,8 @@ class Panel(QWidget):
         line(opt,self.refresh_models,self.try_model)
         opt.addWidget(label('Chat shares your profile, recent chat, selected notes and list with local Ollama. The test uses a sample prompt only.','fine',True))
         self.download=button('Download Qwen 3.5 4B  ·  3.3 GB',lambda:self.job('pull',{'model':SMALL,'stream':True}))
+        self.light=button('Download lighter Qwen 2.5 1.5B',lambda:self.job('pull',{'model':LIGHT,'stream':True}))
+        opt.addWidget(self.light)
         opt.addWidget(self.download)
         opt.addWidget(button('Get Ollama for Windows ↗',lambda:web('https://ollama.com/download/windows'),'flat'))
         opt.addWidget(label('MAKE IT YOURS','tag'))
@@ -614,7 +929,7 @@ class Panel(QWidget):
         self.auto.setEnabled(WIN)
         self.auto.toggled.connect(self.autorun)
         opt.addWidget(self.auto)
-        for k,cap in [('roam','Wander near my chosen spot'),('quiet','Silent reminders')]:
+        for k,cap in [('roam','Wander near my chosen spot'),('still','Reduce motion'),('quiet','Silent reminders')]:
             check=checkbox(cap,self.db.get(k)=='1')
             check.toggled.connect(lambda on,key=k:self.option(key,on))
             opt.addWidget(check)
@@ -624,7 +939,7 @@ class Panel(QWidget):
         size.currentIndexChanged.connect(self.pet.change_size)
         line(opt,label('Pet size'),None,size)
         opt.addWidget(label('YOUR DATA','tag'))
-        opt.addWidget(label('Only profile, settings and list items are saved by Pip. Chat clears on exit. Back up pip.sqlite3 while Pip is closed.','fine',True))
+        opt.addWidget(label('Chat clears on exit. Database backups include your profile, settings and lists. Keep your look ZIP separately.','fine',True))
         opt.addWidget(button('Save a backup…',self.backup))
         line(opt,button('Open data folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(BASE)))),button('Clear chat',self.reset_chat))
         opt.addWidget(button('Quit desktop pet',self.pet.quit,'flat'))
@@ -649,6 +964,7 @@ class Panel(QWidget):
     def change_model(self,index):
         name=self.picker.itemData(index)
         if name in self.models:
+            self.pet.blocked=False
             self.selected=name
             self.db.set('chat_model',name)
             self.result.setText(self.describe())
@@ -660,7 +976,7 @@ class Panel(QWidget):
                      'messages':[{'role':'user','content':'Reply with just the word Ready.'}]})
     def backup(self):
         import datetime
-        path,_=QFileDialog.getSaveFileName(self,'Save a new backup',str(Path.home()/('Pip-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'.sqlite3')),'SQLite (*.sqlite3)',options=QFileDialog.DontConfirmOverwrite)
+        path,_=QFileDialog.getSaveFileName(self,'Save a new backup',str(Path.home()/('Nipun-Jr-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'.sqlite3')),'SQLite (*.sqlite3)',options=QFileDialog.DontConfirmOverwrite)
         if not path: return
         try: self.db.backup(path)
         except Exception as exc:
@@ -668,7 +984,7 @@ class Panel(QWidget):
             return
         QMessageBox.information(self,'Backup saved','Keep the backup somewhere private. It includes your notes, settings, tasks and reminders.')
     def reset_chat(self):
-        if self.worker: return QMessageBox.information(self,'Pip','Please wait for the current job to finish.')
+        if self.worker: return QMessageBox.information(self,'Nipun Jr.','Please wait for the current job to finish.')
         clear(self.talk)
         self.history.clear()
         self.tab(0)
@@ -676,6 +992,10 @@ class Panel(QWidget):
     def option(self,k,on):
         self.db.set(k,int(on))
         if k=='roam': self.pet.roam=on
+        if k=='speak' and not on: self.pet.voice.stop()
+        if k=='still':
+            self.pet.still=on or reduced_motion()
+            if self.pet.still: self.pet.goal=None
         self.update_status()
     def autorun(self,val):
         try: startup(val)
@@ -683,20 +1003,23 @@ class Panel(QWidget):
             self.auto.blockSignals(True)
             self.auto.setChecked(not val)
             self.auto.blockSignals(False)
-            QMessageBox.warning(self,'Windows','Windows did not allow Pip to change the sign-in setting.')
+            QMessageBox.warning(self,'Windows','Windows did not allow the app to change the sign-in setting.')
     def save_profile(self):
-        self.db.set('pet',self.pname.text().strip() or 'Nipun Jr')
+        self.pet.name(self.pname.text())
+        self.pname.setText(self.db.get('pet'))
         self.db.set('owner',self.owner.text().strip() or 'friend')
         self.db.set('about',self.about.toPlainText().strip()[:900])
         self.tab(0)
         self.bubble('Saved. It’s you and me, '+self.db.get('owner')+'.')
         self.pet.pet_me()
-    def job(self,route,body):
+    def job(self,route,body,retry=False):
         if self.worker: return
         self.started_at=time.monotonic()
+        self.pet.blocked=False
         self.worker=Worker(route,body)
+        self.worker.retry=retry
         self.stop_job.show()
-        for w in (self.download,self.picker,self.refresh_models,self.try_model,self.ai): w.setEnabled(False)
+        for w in (self.download,self.light,self.picker,self.refresh_models,self.try_model,self.ai): w.setEnabled(False)
         if route=='scan': self.result.setText('Checking local Ollama…')
         if route=='test': self.result.setText('Loading the model and testing a short reply…')
         if route=='pull': self.result.setText('Connecting to Ollama…')
@@ -710,6 +1033,25 @@ class Panel(QWidget):
         if job.isInterruptionRequested(): job.error='Request stopped.'
         self.worker=None
         self.refresh_models.setEnabled(True)
+        if job.route in ('test','chat') and memory_error(job.error):
+            failed=job.body['model']
+            smaller=[name for name,size in self.models.items() if size<self.models.get(failed,0)]
+            if smaller and not job.retry:
+                fallback=min(smaller,key=self.models.get)
+                note=failed+' ran out of memory. Trying '+fallback+' locally.'
+                if job.route=='chat': self.bubble(note)
+                body=dict(job.body,model=fallback,options=dict(job.body['options'],num_ctx=2048))
+                self.job(job.route,body,retry=True)
+                self.result.setText(note)
+                job.deleteLater()
+                return
+            job.error='Not enough free memory for '+failed+'. Close large apps, or choose a lighter model under Settings → Local AI and click Test response. Offline commands still work.'
+            self.result.setText(job.error)
+        if job.route in ('test','chat'):
+            self.pet.blocked=bool(job.error and not job.isInterruptionRequested())
+            if job.retry and not job.error:
+                self.picker.setCurrentIndex(self.picker.findData(job.body['model']))
+                self.result.setText('Switched to '+self.selected+' to fit available memory.')
         if job.route=='scan':
             self.set_models({} if job.error else job.answer,job.error)
         elif job.route=='test':
@@ -718,7 +1060,7 @@ class Panel(QWidget):
         elif job.route=='pull':
             if job.error: self.result.setText(job.error)
             else:
-                self.db.set('chat_model',SMALL)
+                self.db.set('chat_model',job.body['model'])
                 self.ai.setChecked(True)
                 job.deleteLater()
                 self.scan()
@@ -730,13 +1072,16 @@ class Panel(QWidget):
             self.bubble(job.error or job.answer)
             if not job.error and any(k in job.answer.lower() for k in ['remind','scheduled','alarm','notify you']):
                 self.bubble('AI text cannot schedule alerts. Use Remind me, then check the saved time in List.')
-            if not self.isVisible(): self.pet.unread=True
+            if not self.isVisible() and not (self.pet.pocket.isVisible() and self.pet.pocket.mode=='chat'): self.pet.unread=True
+            if not job.error and self.read_aloud.isChecked(): self.pet.voice.speak(job.answer)
         for w in (self.picker,self.try_model,self.ai): w.setEnabled(bool(self.selected))
+        self.light.setEnabled(LIGHT not in self.models)
+        self.light.setText('Qwen 2.5 1.5B installed' if LIGHT in self.models else 'Download lighter Qwen 2.5 1.5B')
         self.download.setEnabled(SMALL not in self.models)
         self.download.setText('Qwen 3.5 4B installed' if SMALL in self.models else 'Download Qwen 3.5 4B  ·  3.3 GB')
         job.deleteLater()
         self.update_status()
-        self.pet.pet_me()
+        if self.pet.pocket.isVisible(): self.pet.pocket.refresh()
 
 class Alert(QWidget):
     def __init__(self,pet):
@@ -784,7 +1129,7 @@ class Pet(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip('Click to chat • Drag to move • Right-click for options')
+        self.setAccessibleName('Desktop pet. Click to chat, drag to move, right-click for options.')
         self.setWindowTitle('Nipun Jr.')
         self.shutting_down=False
         self.drag=None
@@ -793,6 +1138,13 @@ class Pet(QWidget):
         self.start=time.monotonic()
         self.touched=self.start
         self.happy=0
+        self.load_identity()
+        self.voice=Voice(self)
+        self.blocked=False
+        self.resting=False
+        self.mini=db.get('mini')=='1'
+        self.outfit=int(db.get('outfit','0'))
+        self.still=reduced_motion() or db.get('still')=='1'
         self.roam=db.get('roam')=='1'
         self.goal=None
         self.next_walk=self.start+24
@@ -803,18 +1155,24 @@ class Pet(QWidget):
         if screen is None: p=r.bottomRight()-QPoint(self.width()+24,self.height()+22)
         fit(self,p,screen or QApplication.primaryScreen())
         self.anchor=self.x()
-        self.look=tuple(int(db.get(n,'0')) for n in ('avatar','hair','beard'))
         self.panel=Panel(self)
+        self.pocket=Pocket(self)
         self.alert=Alert(self)
-        self.tray=QSystemTrayIcon(icon(*self.look),self)
+        self.tray=QSystemTrayIcon(self.face_icon(),self)
         self.tray.setToolTip('Nipun Jr. • Desktop companion')
         self.menu=QMenu()
+        self.menu.addMenu(self.panel.petmenu)
+        self.menu.addAction('Quick chat    Ctrl+Alt+J',self.quick_chat)
+        self.menu.addAction('Activity',lambda:self.pocket.present('activity'))
         self.menu.addAction('Chat',lambda:self.open_panel(0))
         self.menu.addAction('Tasks and reminders',lambda:self.open_panel(1))
         self.menu.addAction('Notes',lambda:self.open_panel(2))
         self.menu.addAction('Settings',lambda:self.open_panel(3))
         self.menu.addSeparator()
         self.menu.addAction('Give a head scratch',self.pet_me)
+        for text,action in [('Wave','wave'),('Walk and return','walk'),('Take a nap','sleep')]:
+            self.menu.addAction(text).triggered.connect(lambda checked=False,key=action:self.perform(key))
+        self.menu.addAction('Move to corner',self.corner)
         self.menu.addAction('Centre pet',self.recentre)
         if '--check' not in sys.argv and QSystemTrayIcon.isSystemTrayAvailable():
             self.menu.addAction('Hide / show pet',self.toggle_visible)
@@ -835,13 +1193,151 @@ class Pet(QWidget):
             self.open_panel(0)
             db.set('welcomed','yes')
         self.sync_alert()
+    def load_identity(self):
+        self.sheets=[]
+        if '--check' not in sys.argv and (BASE/'personal.zip').is_file():
+            try: _,self.sheets=read_look(BASE/'personal.zip')
+            except Exception: pass  # Ignore a broken optional pack at startup.
+        index=int(self.db.get('avatar','0'))
+        if index not in range(3) or (index==2 and not self.sheets):
+            index=0
+            self.db.set('avatar',index)
+        old=self.db.get('pet').strip()
+        if old.casefold() in ('pip','nipun jr','nipun jr.'): old=''
+        self.look=(index,int(self.db.get('hair','0')),int(self.db.get('beard','0')))
+        self.name(self.db.get('name_'+str(index)) or old)
+    def name(self,value):
+        idx=self.look[0]
+        name=value.strip() or default_name(idx)
+        self.db.set('name_'+str(idx),name)
+        self.db.set('pet',name)
+    def face_icon(self):
+        if self.look[0]==2: return QIcon(self.sheets[0].copy(0,0,512,512))
+        return icon(*self.look)
+    def import_look(self):
+        path,_=QFileDialog.getOpenFileName(self.panel if self.panel.isVisible() else self,
+            'Choose an animated look pack',str(Path.home()/'Downloads'),'Look pack (*.zip)')
+        if not path: return
+        if self.sheets and QMessageBox.question(self,'My look','Replace the saved look? Keep the original ZIP to switch back.')!=QMessageBox.Yes: return
+        try: self.install_look(path)
+        except Exception:
+            QMessageBox.warning(self,'My look','Could not open or save this look. Choose the original look ZIP and check that you have free space.')
+    def install_look(self,path):
+        data,frames=read_look(path)
+        updates.write_atomic(BASE/'personal.zip',data)
+        self.sheets=frames
+        self.panel.outfit.setCurrentIndex(0)
+        self.change_look('avatar',2)
     def change_look(self,key,value):
+        if value<0 or value>2 or (key=='avatar' and value==2 and not self.sheets): return
         self.db.set(key,value)
         self.look=tuple(int(self.db.get(n,'0')) for n in ('avatar','hair','beard'))
-        face=icon(*self.look)
+        if key=='avatar':
+            self.name(self.db.get('name_'+str(value)))
+            self.panel.pname.setText(self.db.get('pet'))
+            self.set_mini(False)
+            self.panel.bubble('Switched to '+self.db.get('pet')+' · '+LOOKS[value]+'.')
+        if key!='avatar': self.panel.sync_looks()
+        face=self.face_icon()
         self.panel.face.setPixmap(face.pixmap(50,48))
         self.tray.setIcon(face)
+        self.panel.refresh()
+        self.touched=time.monotonic()
+        self.resting=False
+        self.happy=0
+        self.update()
+    def set_mini(self,on):
+        self.mini=on
+        self.db.set('mini',int(on))
+        self.panel.sync_looks()
+        self.change_size(int(self.db.get('size','1')))
+        if self.pocket.isVisible(): self.pocket.hide()
+    def corner(self):
+        rect=self.screen().availableGeometry()
+        self.move(rect.right()-self.width()-10,rect.bottom()-self.height()-6)
+        self.save_spot()
+        self.show()
+        if self.panel.isVisible(): self.open_panel(self.panel.stack.currentIndex())
+    def quick_chat(self):
+        self.show()
+        self.ensure_visible()
+        self.panel.hide()
+        self.unread=False
+        self.pocket.present('chat')
+    def state(self):
+        if self.alert.isVisible() or getattr(self.panel,'picker_dialog',None) and self.panel.picker_dialog.isVisible():
+            return 'Needs input'
+        if self.blocked: return 'Blocked'
+        if self.unread: return 'Ready'
+        if self.panel.worker or self.panel.github_job: return 'Running'
+        if self.focus: return 'Focus'
+        return 'Idle'
+    def walk(self):
+        if self.still or self.mini or self.focus or self.panel.worker or self.alert.isVisible(): return False
+        r=self.screen().availableGeometry()
+        self.returning=False
+        self.goal=self.anchor+(96 if self.anchor<r.center().x() else -96)
+        self.goal=min(max(self.goal,r.left()),r.right()-self.width()+1)
+        self.next_walk=time.monotonic()+random.randint(55,110)
+        self.happy=0
+        self.resting=False
+        return True
+    def perform(self,action):
+        self.show()
+        self.goal=None
+        self.resting=False
+        self.happy=0
+        self.touched=time.monotonic()
+        if action=='walk':
+            if not self.walk(): return 'Walking pauses during focus, alerts, AI work, Mini or reduced motion.'
+            return 'A short walk, then back to my spot.'
+        if action=='sleep':
+            self.resting=True
+            return 'Taking a nap. Hover over me to wake me up.'
         self.pet_me()
+        return 'Hey there!' if action=='wave' else 'I’m here.'
+    def pet_command(self,s):
+        cmd=addressed(s,self.db.get('pet')).casefold().strip(' !?.')
+        if cmd=='/pet':
+            self.toggle_visible()
+        elif cmd=='/pets':
+            self.panel.petmenu.popup(QCursor.pos())
+        elif cmd in ('/mini','/corner'):
+            if cmd=='/corner': self.corner()
+            else: self.set_mini(not self.mini)
+        elif cmd.lstrip('/') in ('wave','sleep','wake up','walk','take a walk','go for a walk','take a nap','wake'):
+            action=cmd.lstrip('/')
+            if 'walk' in action: action='walk'
+            if 'nap' in action: action='sleep'
+            self.panel.bubble(s,True)
+            self.panel.bubble(self.perform(action))
+        else: return False
+        return True
+    def hover(self):
+        if (self.isVisible() and self.underMouse() and self.drag is None and
+            not any(w.isVisible() for w in (self.panel,self.menu,self.alert,self.pocket))):
+            self.pocket.present('hover')
+    def pose(self,now):
+        if self.alert.isVisible(): return 'joy'
+        if self.panel.worker or self.voice.target is not None: return 'busy'
+        if self.goal is not None or self.drag is not None: return 'walk'
+        if self.happy>now: return 'joy'
+        if self.focus: return 'focus'
+        if self.resting or (now-self.touched>90 and not self.panel.isVisible() and not self.pocket.isVisible()): return 'sleep'
+        return 'idle'
+    def paint_look(self,p,mood,t):
+        i=MOODS.index(mood)
+        alt={'idle':t%6.4<.14,'joy':t%.42<.21,'focus':t%4<.52,
+             'sleep':t%5<1.65,'busy':t%1.7<.18,'walk':t%.4<.2}[mood]
+        pm=self.sheets[int(alt and not self.still and len(self.sheets)>1)]
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if mood=='walk' and self.goal is not None and self.goal>self.x():
+            p.translate(160,0)
+            p.scale(-1,1)
+        p.drawPixmap(QRectF(3,0,154,154),pm,QRectF(512*(i%3),512*(i//3),512,512))
+    def change_outfit(self,index):
+        self.outfit=index
+        self.db.set('outfit',index)
         self.update()
     def tray_click(self,why):
         if why==QSystemTrayIcon.Trigger: self.open_panel(0)
@@ -851,8 +1347,11 @@ class Pet(QWidget):
         self.goal=None
         self.showNormal()
         self.panel.showNormal()
-        self.anchor=r.center().x()-self.width()//2
-        self.move(self.anchor,r.bottom()-self.height()-12)
+        if self.db.get('x') and r.contains(QPoint(int(self.db.get('x')),int(self.db.get('y','0')))):
+            fit(self,QPoint(int(self.db.get('x')),int(self.db.get('y','0'))),QApplication.primaryScreen())
+        else:
+            self.move(r.center().x()-self.width()//2,r.bottom()-self.height()-12)
+        self.anchor=self.x()
         self.raise_()
         self.open_panel(0)
         self.panel.activateWindow()
@@ -867,14 +1366,19 @@ class Pet(QWidget):
         self.save_spot()
         if self.panel.isVisible(): self.open_panel(self.panel.stack.currentIndex())
     def toggle_visible(self):
-        if self.isVisible(): self.panel.hide(); self.hide()
+        if self.isVisible(): self.pocket.hide(); self.panel.hide(); self.hide()
         else: self.show(); self.ensure_visible()
     def resize_pet(self,n):
-        width=[85,122,164][n]
+        if self.mini:
+            self.setFixedSize(50,32)
+            return
+        width=([68,90,136] if self.look[0]==2 else [85,122,164])[n]
         self.setFixedSize(width,round(width*154/160))
     def change_size(self,n):
         self.db.set('size',n)
+        foot=self.geometry().bottomRight()
         self.resize_pet(n)
+        self.move(self.pos()+foot-self.geometry().bottomRight())
         self.ensure_visible()
         self.save_spot()
     def save_spot(self):
@@ -887,6 +1391,7 @@ class Pet(QWidget):
         self.focus=f[0]['due'] if f else None
     def pet_me(self):
         self.touched=time.monotonic()
+        self.resting=False
         self.happy=self.touched+1.35
     def sync_alert(self):
         due=self.db.due(time.time())
@@ -905,11 +1410,14 @@ class Pet(QWidget):
             else:
                 self.summon()
         self.panel.update_status()
+        if self.pocket.isVisible(): self.pocket.refresh()
         if self.focus and time.time()>=self.focus: self.focus=None
     def open_panel(self,i=0):
         self.show()
         self.unread=False
-        self.pet_me()
+        self.pocket.hide()
+        self.resting=False
+        self.touched=time.monotonic()
         self.goal=None
         pt=QPoint(self.x()+self.width()//2-self.panel.width()//2,self.y()-self.panel.height()-4)
         if pt.y()<self.screen().availableGeometry().top():
@@ -925,6 +1433,7 @@ class Pet(QWidget):
     def mousePressEvent(self,e):
         self.touched=time.monotonic()
         self.goal=None
+        self.pocket.hide()
         if e.button()==Qt.RightButton:
             self.menu.popup(e.globalPosition().toPoint())
         elif e.button()==Qt.LeftButton:
@@ -942,24 +1451,32 @@ class Pet(QWidget):
         if self.drag is None: return
         self.drag=None
         if self.moved: self.save_spot()
-        elif self.panel.isVisible(): self.panel.hide();self.pet_me()
+        elif self.panel.isVisible(): self.panel.hide()
+        elif self.mini: self.quick_chat()
         else: self.open_panel()
     def enterEvent(self,e):
         self.touched=time.monotonic()
+        self.resting=False
         self.goal=None
+        QTimer.singleShot(480,self,self.hover)
     def animate(self):
+        if self.pocket.isVisible() and self.pocket.mode=='hover':
+            if not (self.geometry().adjusted(-5,-6,5,6).contains(QCursor.pos()) or
+                    self.pocket.geometry().adjusted(-4,-6,4,6).contains(QCursor.pos())):
+                self.pocket.hide()
         if not self.isVisible(): return
         now=time.monotonic()
-        if self.roam and not (self.panel.isVisible() or self.drag is not None or self.underMouse() or self.focus or self.menu.isVisible()):
-            if now>self.next_walk:
-                r=self.screen().availableGeometry()
-                self.goal=max(r.left(),min(r.right()-self.width(),self.anchor+random.randint(-155,155)))
-                self.next_walk=now+random.randint(30,75)
-            if self.goal is not None:
+        if self.roam and not (self.still or self.mini or self.panel.isVisible() or self.pocket.isVisible()
+            or self.drag is not None or self.underMouse() or self.menu.isVisible() or self.resting):
+            if now>self.next_walk and self.goal is None: self.walk()
+        if self.goal is not None:
+            if self.focus or self.still or self.alert.isVisible() or self.panel.worker: self.goal=None
+            else:
                 dist=self.goal-self.x()
                 self.move(self.x()+max(-3,min(3,dist)),self.y())
-                if abs(dist)<=3: self.goal=None
-        else: self.goal=None
+                if abs(dist)<=3:
+                    self.goal=None if self.returning else self.anchor
+                    self.returning=True
         self.update()
     def closeEvent(self,event):
         if self.shutting_down:
@@ -975,14 +1492,26 @@ class Pet(QWidget):
         now=time.monotonic()
         pos=QCursor.pos()-self.geometry().center()
         clamp=lambda x:max(-1,min(1,x/240))
-        mood=('joy' if self.happy>now else 'busy' if self.panel.worker else 'focus' if self.focus else
-              'walk' if self.goal is not None else 'sleep' if now-self.touched>70 and not self.panel.isVisible() else 'idle')
+        mood=self.pose(now)
         p=QPainter(self)
-        p.scale(self.width()/160,self.height()/154)
-        draw(p,now-self.start,mood,clamp(pos.x()),clamp(pos.y()),*self.look)
-        if self.unread:
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.mini:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor('#6552BD'))
+            p.setBrush(QColor('#514970'))
+            p.drawRoundedRect(1,1,48,30,14,14)
+            p.setPen(Qt.white)
+            p.drawText(self.rect(),Qt.AlignCenter,'•••')
+        else:
+            p.scale(self.width()/160,self.height()/154)
+            if self.look[0]==2:
+                self.paint_look(p,MOODS[self.outfit-1] if self.outfit else mood,now-self.start)
+            elif self.still: draw(p,.8,mood,0,0,*self.look)
+            else: draw(p,now-self.start,mood,clamp(pos.x()),clamp(pos.y()),*self.look)
+        state=self.state()
+        if state in ('Ready','Blocked','Needs input','Running'):
+            if self.mini: p.scale(.32,.24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor({'Blocked':'#b53d47','Running':'#568477','Needs input':'#cd8927'}.get(state,'#6552BD')))
             p.drawEllipse(124,12,22,22)
             p.setBrush(QColor('#FFFFFF'))
             p.drawEllipse(131,19,8,8)
@@ -992,11 +1521,12 @@ class Pet(QWidget):
             self.panel.github_job.finished.connect(self.quit)
             return
         if self.panel.worker:
-            if QMessageBox.question(self.panel,'Pip','Stop the local AI request and quit?')==QMessageBox.Yes:
+            if QMessageBox.question(self.panel,'Nipun Jr.','Stop the local AI request and quit?')==QMessageBox.Yes:
                 self.panel.worker.cancel()
                 self.panel.worker.finished.connect(self.quit)
             return
         self.shutting_down=True
+        self.voice.stop()
         self.tick.stop()
         self.clock.stop()
         self.panel.daily.stop()
@@ -1057,6 +1587,8 @@ def main():
         finally: lock.unlock()
     db=Store(BASE/'pip.sqlite3')
     pet=Pet(db)
+    keys=Shortcuts(pet)
+    app.aboutToQuit.connect(keys.release)
     def ready():
         if '--login' not in sys.argv:
             pet.summon()

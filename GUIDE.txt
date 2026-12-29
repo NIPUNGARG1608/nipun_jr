@@ -1,5 +1,5 @@
 NIPUN JR.   |   Junior and Pip
-Windows 10 / 11, x64 · version 1.3.1
+Windows 10 / 11, x64 · version 1.4.0
 
 IF YOU ARE UPGRADING
 
@@ -20,12 +20,12 @@ FIRST RUN
 4. Give setup time to install PySide6 Essentials from PyPI. Internet is needed
    for setup. The launcher copies the program into your local user folder and
    tries to create a Start menu shortcut called Nipun Jr.
-5. Click Pip and choose Settings. Turn on “Start when I sign in to Windows”
-   to bring Pip back at each sign-in. It is off until you choose it.
+5. Click Junior and choose Settings. Turn on “Start when I sign in to Windows”
+   to bring Junior back at each sign-in. It is off until you choose it.
 
-Pip is an independent app. You can inspect all of the included source code.
+Junior is an independent app. You can inspect all of the included source code.
 This package is unsigned. Follow your device's software policies. You do not
-need an OpenAI account, an API key or a subscription to run Pip.
+need an OpenAI account, an API key or a subscription to run Junior.
 
 UPDATES
 
@@ -41,22 +41,51 @@ The installer and updates are unsigned. Only install if you trust this repo.
 
 DAILY USE
 
-Junior is the default avatar. Choose another look in Settings > Character.
+Click the pet and select Pets at the top. Junior, Pip the red panda and
+an optional My look each remember their own names. Choose Import look
+and select an intact look ZIP. The app keeps one private copy as
+%LOCALAPPDATA%\PipCompanion\personal.zip across updates. Database backups
+exclude the artwork. Keep the original ZIP. Settings > Character lets you
+choose a fixed pose or Automatic. The hair controls apply to built-in Junior.
+
+Hover briefly for Quick chat and Activity. In Windows, Ctrl + Alt + J opens
+Quick chat and Ctrl + Alt + P hides or shows the desktop pet while running.
+If either combination is taken, use the tray menu. Choose Pets > Mini to use
+a small control without a character. Right-click for Move to corner, Wave,
+Walk and return or Take a nap. Try /pets, /pet, /corner or /mini in Chat.
+Activity tracks local work. It cannot see other apps or ChatGPT threads.
+
+VOICE
+
+In Chat or Quick chat, tap Mic and wait until Wait changes to Stop. Speak
+a short sentence, pause, review the draft and press Enter. Stop cancels
+dictation or playback. Enable Speak replies aloud in Settings to hear the
+first 650 characters of a command answer or AI reply. You can also use
+Win + H in the text field for Windows online voice typing, which uses
+Microsoft's online speech service.
+
+The Mic button uses Windows PowerShell and System.Speech locally. It needs
+a working default microphone, permission for desktop apps and a compatible
+installed speech recognizer. Spoken replies need a Windows voice. The app
+does not store audio. Normal command and conversation rules apply to text
+you send. There is no wake word or always-on listening.
+
+REMINDERS
 If hidden, open Nipun Jr from Start again. Select Remind me and enter the
 message and time, then click Save reminder. Check the time and ID in Chat
 or see List. If an older task has no alert, click Remind next to that task.
 A vague request such as “remind me about class later” opens the picker.
 You do not need Ollama for any of these steps.
 
-Drag Pip by the body. Click to talk. Right-click for a head scratch, the
+Drag the pet by the body. Click to talk. Right-click for a head scratch, the
 settings menu, centring, hiding or quitting. Click the tray icon to bring
-Pip back. Closing the chat panel leaves the pet and reminders active.
-Use Settings to rename Pip, change your name, edit your profile, resize the
+Junior back. Closing the chat panel leaves the pet and reminders active.
+Use Settings to rename Junior, change your name, edit your profile, resize the
 pet and turn on short walks. Idle pets nap and wake when you hover over them.
 
 Enter sends. Shift + Enter adds a new line. Type help for command examples.
 The List tab takes plain task text. The Notes tab takes plain note text.
-Chat accepts the following English patterns, with or without Pip's name.
+Chat accepts the following English patterns, with or without Junior's name.
 
     today
     task Proofread the case deck
@@ -78,27 +107,29 @@ Use the actual task number shown in List for done. Times are local. With no
 day specified, a past clock time means the next occurrence. Check the
 confirmation. A daily alert repeats after you acknowledge it. Snooze delays
 the current alert for 10 minutes. Missed alerts appear on wake or next launch.
-Pip cannot wake a computer, run when shut down, or alert you while it is
+Junior cannot wake a computer, run when shut down, or alert you while it is
 closed. If multiple alerts are due, handle the first to see the next.
 
 Supported launch destinations include Notepad, Calculator, Gmail, Calendar,
 LinkedIn, Unstop, GitHub, Canva, YouTube, ChatGPT, Drive and Spotify. A
 search opens Google in your browser and sends that query to Google. Opening
-a site does not give Pip access to your account or its contents.
+a site does not give Junior access to your account or its contents.
 
 OPTIONAL LOCAL CONVERSATION
 
-Pip checks the default local Ollama service when it starts. Open Settings to
+Junior checks the default local Ollama service when it starts. Open Settings to
 see the model list. If it cannot connect, start Ollama and click Refresh models.
-If Ollama reports no models, the button for Qwen 3.5 4B downloads the
-qwen3.5:4b-q4_K_M model (roughly 3.3 GB). No model is downloaded automatically.
-You may need to update Ollama if a newer model fails to load.
+The app respects your saved model choice. Otherwise it uses the download
+sizes reported by Ollama to prefer a smaller installed model. A memory
+error triggers one local retry if a smaller candidate is installed. A
+successful retry selects that model for future messages. Sizes are only a
+guide. If chat fails, close memory-heavy apps and choose a small model
+under Settings > Local AI, then Test response. If needed, use Download
+lighter Qwen 2.5 1.5B. Downloads require a click. No AI is needed to type
+help, ask what the pet can do, get the time, do simple arithmetic or use
+the built-in commands.
 
-Pip favours Qwen 3.6 model when available, then smaller
-alternatives such as Qwen 3.5 4B. Use the menu to choose a different local
-model. A manual selection is remembered. On the first run with a model,
-conversation is on by default unless you previously switched it off.
-Pip checks for common cloud model tags and skips known embedding models.
+Junior checks for common cloud model tags and skips known embedding models.
 Other model types and aliases may still be incompatible with text chat.
 
 Test response measures a single short reply, including any model load time.
@@ -116,9 +147,9 @@ The model runs when asked and may take time to load. It can make mistakes.
 Commands take priority. Other messages are sent to Ollama at 127.0.0.1:11434
 with your profile, a limited list summary, up to eight relevant or recent
 notes and up to six recent AI messages. Its replies are text only. Type a
-command yourself to set an alarm or launch an app. Pip does not read your
-screen, listen through a microphone, inspect files, send email or run code
-suggested by the model. You can use Pip without the model. Ollama is a
+command yourself to set an alarm or launch an app. Junior does not read your
+screen, scan your documents, send email or run code
+suggested by the model. You can use Junior without the model. Ollama is a
 separate program and manages its own settings and downloaded files.
 
 KEEP YOUR MEMORY
@@ -126,13 +157,13 @@ KEEP YOUR MEMORY
 Data is in %LOCALAPPDATA%\PipCompanion\pip.sqlite3. This is a local,
 unencrypted SQLite database. It includes profile, tasks, reminders, completed
 items, settings and notes. Avoid storing secrets. There is no cloud sync.
-Pip's chat clears on exit. Use remember for anything you want to keep.
+Junior's chat clears on exit. Use remember for anything you want to keep.
 The Windows sign-in switch is a separate per-user startup setting.
 
 Use Settings > Save a backup and choose a new filename. Keep that copy
-somewhere private outside Pip's folder. To move to a new PC, install and
-quit Pip there, preserve a copy of the destination database, then put the
-backup in its place with the name pip.sqlite3. Start Pip again and check
+somewhere private outside Junior's folder. To move to a new PC, install and
+quit Junior there, preserve a copy of the destination database, then put the
+backup in its place with the name pip.sqlite3. Start Junior again and check
 your sign-in preference. To recover a pet placed on another screen,
 right-click the tray icon and choose Centre pet.
 
@@ -153,9 +184,9 @@ Turn off Start when I sign in to Windows, save a backup and choose Quit.
 Remove the Nipun Jr shortcut from the Start menu. Delete the app and
 runtime subfolders of %LOCALAPPDATA%\PipCompanion. Keep pip.sqlite3 unless
 you want to remove the memories too. Python and Ollama are separate installs.
-If Pip no longer starts, rerun Install.cmd from the extracted folder.
+If the app no longer starts, rerun Install.cmd from the extracted folder.
 An initialisation failure may be logged in %LOCALAPPDATA%\PipCompanion\error.log.
-If you changed Python versions, quit Pip and rename the runtime subfolder
+If you changed Python versions, quit Junior and rename the runtime subfolder
 before running setup again. Keep the database in place.
 
 DEVELOPMENT AND VERIFICATION
