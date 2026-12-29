@@ -1,0 +1,148 @@
+NIPUN JR.   |   Pip the desktop red panda
+Windows 10 / 11, x64 · version 1.2.0
+
+IF YOU ARE UPGRADING
+
+Right-click the existing pet and choose Quit before running the new launcher.
+The launcher updates the same app folder. Your settings, notes and reminders
+stay in the same database. Settings > Save a backup makes a separate copy.
+
+FIRST RUN
+
+1. Right-click the ZIP in File Explorer and choose Extract All.
+2. Open the extracted folder. Double-click Install.cmd.
+3. Setup looks for 64-bit Python 3.10–3.14. If missing, the launcher offers
+   Python 3.12 through Windows Package Manager. On PCs without winget, install
+   64-bit Python from https://www.python.org/downloads/windows/ and retry.
+4. Give setup time to install PySide6 Essentials from PyPI. Internet is needed
+   for setup. The launcher copies the program into your local user folder and
+   tries to create a Start menu shortcut called Nipun Jr.
+5. Click Pip and choose Settings. Turn on “Start when I sign in to Windows”
+   to bring Pip back at each sign-in. It is off until you choose it.
+
+Pip is an independent app. You can inspect all of the included source code.
+This package is unsigned. Follow your device's software policies. You do not
+need an OpenAI account, an API key or a subscription to run Pip.
+
+UPDATES
+
+The installed app checks GitHub for an update on startup when a daily check
+is due, and hourly while running to see if a day has passed. Settings lets
+you turn this off, check manually, and accept a new version. Only version
+checks run automatically. The download requires confirmation. Unsaved chat
+closes when the app restarts. Database backups are kept under
+%LOCALAPPDATA%\PipCompanion\backups. Restore previous app switches back
+one program version while keeping the current database. Internet is needed
+for downloads. Updates use the public NIPUNGARG1608/nipun_jr repository.
+The installer and updates are unsigned. Only install if you trust this repo.
+
+DAILY USE
+
+Drag Pip by the body. Click to talk. Right-click for a head scratch, the
+settings menu, centring, hiding or quitting. Click the tray icon to bring
+Pip back. Closing the chat panel leaves the pet and reminders active.
+Use Settings to rename Pip, change your name, edit your profile, resize the
+pet and turn on short walks. Idle pets nap and wake when you hover over them.
+
+Enter sends. Shift + Enter adds a new line. Type help for command examples.
+The List tab takes plain task text. The Notes tab takes plain note text.
+Chat accepts the following English patterns, with or without Pip's name.
+
+    today
+    task Proofread the case deck
+    done 1
+    remember My next reel starts with a negotiation
+    recall negotiation
+    remind me in 30 seconds to check the timer
+    remind me at 7 pm to call home
+    remind me tomorrow at 8:30 am to check the timetable
+    remind me daily at 8 am to review the day
+    remind me 2027-01-25 at 17:00 to submit the deck
+    focus 25 on maths
+    stop focus
+    open calculator
+    open gmail
+    search for science events
+
+Use the actual task number shown in List for done. Times are local. With no
+day specified, a past clock time means the next occurrence. Check the
+confirmation. A daily alert repeats after you acknowledge it. Snooze delays
+the current alert for 10 minutes. Missed alerts appear on wake or next launch.
+Pip cannot wake a computer, run when shut down, or alert you while it is
+closed. If multiple alerts are due, handle the first to see the next.
+
+Supported launch destinations include Notepad, Calculator, Gmail, Calendar,
+LinkedIn, Unstop, GitHub, Canva, YouTube, ChatGPT, Drive and Spotify. A
+search opens Google in your browser and sends that query to Google. Opening
+a site does not give Pip access to your account or its contents.
+
+OPTIONAL LOCAL CONVERSATION
+
+Pip checks the default local Ollama service when it starts. Open Settings to
+see the model list. If it cannot connect, start Ollama and click Refresh models.
+If Ollama reports no models, the button for Qwen 3.5 4B downloads the
+qwen3.5:4b-q4_K_M model (roughly 3.3 GB). No model is downloaded automatically.
+You may need to update Ollama if a newer model fails to load.
+
+Pip favours Qwen 3.6 model when available, then smaller
+alternatives such as Qwen 3.5 4B. Use the menu to choose a different local
+model. A manual selection is remembered. On the first run with a model,
+conversation is on by default unless you previously switched it off.
+Pip checks for common cloud model tags and skips known embedding models.
+Other model types and aliases may still be incompatible with text chat.
+
+Test response measures a single short reply, including any model load time.
+The test uses a sample prompt and no personal data. A second test gives a
+better idea of speed with the model already loaded. Large models can slow
+down your laptop. Switch to a smaller model if that happens. A model change
+affects text chat only. It does not grant extra permissions or enable vision.
+Try these prompts.
+
+    Critique my idea for a reel on confidence. Give me one stronger hook.
+    Turn my current tasks into a realistic evening plan.
+    Quiz me on percentages, one question at a time.
+
+The model runs when asked and may take time to load. It can make mistakes.
+Commands take priority. Other messages are sent to Ollama at 127.0.0.1:11434
+with your profile, a limited list summary, up to eight relevant or recent
+notes and up to six recent AI messages. Its replies are text only. Type a
+command yourself to set an alarm or launch an app. Pip does not read your
+screen, listen through a microphone, inspect files, send email or run code
+suggested by the model. You can use Pip without the model. Ollama is a
+separate program and manages its own settings and downloaded files.
+
+KEEP YOUR MEMORY
+
+Data is in %LOCALAPPDATA%\PipCompanion\pip.sqlite3. This is a local,
+unencrypted SQLite database. It includes profile, tasks, reminders, completed
+items, settings and notes. Avoid storing secrets. There is no cloud sync.
+Pip's chat clears on exit. Use remember for anything you want to keep.
+The Windows sign-in switch is a separate per-user startup setting.
+
+Use Settings > Save a backup and choose a new filename. Keep that copy
+somewhere private outside Pip's folder. To move to a new PC, install and
+quit Pip there, preserve a copy of the destination database, then put the
+backup in its place with the name pip.sqlite3. Start Pip again and check
+your sign-in preference. To recover a pet placed on another screen,
+right-click the tray icon and choose Centre pet.
+
+REMOVAL AND TROUBLESHOOTING
+
+Turn off Start when I sign in to Windows, save a backup and choose Quit.
+Remove the Nipun Jr shortcut from the Start menu. Delete the app and
+runtime subfolders of %LOCALAPPDATA%\PipCompanion. Keep pip.sqlite3 unless
+you want to remove the memories too. Python and Ollama are separate installs.
+If Pip no longer starts, rerun Install.cmd from the extracted folder.
+An initialisation failure may be logged in %LOCALAPPDATA%\PipCompanion\error.log.
+If you changed Python versions, quit Pip and rename the runtime subfolder
+before running setup again. Keep the database in place.
+
+DEVELOPMENT AND VERIFICATION
+
+From the source folder on GitHub, use Python with requirements.txt installed.
+Run python pip_pet.py to launch or python -m unittest discover -s tests -v
+to run the tests. The included tests use temporary or in-memory databases
+and a simulated local model endpoint. They do not change Windows startup.
+The app and tests were exercised using Qt offscreen on Linux. Windows
+installation, tray behaviour, sign-in and real-model performance have not
+been verified on a physical Windows device.
